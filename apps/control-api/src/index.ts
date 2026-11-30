@@ -384,7 +384,7 @@ export class ControlApiServer {
       }
 
       if (pathname.startsWith("/v1/capabilities/") && pathname.endsWith("/revoke") && req.method === "POST") {
-        const capId = pathname.split("/")[3];
+        const capId = pathname.split("/")[3] || "";
         const revoked = await this.capabilityService.revoke(tenantId, capId);
         this.sendJson(res, 200, { success: revoked });
         return;
@@ -401,7 +401,7 @@ export class ControlApiServer {
       }
 
       if (pathname.startsWith("/v1/approvals/") && pathname.endsWith("/decision") && req.method === "POST") {
-        const approvalId = pathname.split("/")[3];
+        const approvalId = pathname.split("/")[3] || "";
         const body = await this.parseJsonBody(req);
         const decision = body.decision === "reject" ? "rejected" : "approved";
         const result = await this.approvalService.decide(

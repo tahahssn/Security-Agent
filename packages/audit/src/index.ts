@@ -76,6 +76,7 @@ export class AuditService {
       entity_id: params.entityId,
       correlation_id: params.correlationId ?? null,
       event_data_redacted: redactedData,
+      created_at: new Date().toISOString(),
     });
   }
 

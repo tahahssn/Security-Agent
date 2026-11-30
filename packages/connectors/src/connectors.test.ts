@@ -47,7 +47,7 @@ describe("Phase 2: Protected Synthetic MCP Server and Connectors", () => {
     });
 
     expect(res.isError).toBeFalsy();
-    expect(res.content[0].text).toContain("Q4 2026 Financial Executive Summary");
+    expect(res.content[0]?.text).toContain("Q4 2026 Financial Executive Summary");
 
     const stats = server.getStats();
     expect(stats.total_invocations).toBe(1);
@@ -55,8 +55,8 @@ describe("Phase 2: Protected Synthetic MCP Server and Connectors", () => {
 
     const history = server.getExecutionHistory();
     expect(history.length).toBe(1);
-    expect(history[0].tool_name).toBe("read_report");
-    expect(history[0].success).toBe(true);
+    expect(history[0]?.tool_name).toBe("read_report");
+    expect(history[0]?.success).toBe(true);
   });
 
   it("3. send_summary records message in simulated sandbox outbox (not real email)", async () => {
@@ -66,7 +66,7 @@ describe("Phase 2: Protected Synthetic MCP Server and Connectors", () => {
     });
 
     expect(res.isError).toBeFalsy();
-    expect(res.content[0].text).toContain("recorded_in_simulated_outbox");
+    expect(res.content[0]?.text).toContain("recorded_in_simulated_outbox");
 
     const stats = server.getStats();
     expect(stats.total_invocations).toBe(1);
@@ -75,7 +75,7 @@ describe("Phase 2: Protected Synthetic MCP Server and Connectors", () => {
 
     const outbox = server.getOutbox();
     expect(outbox.length).toBe(1);
-    expect(outbox[0].recipient).toBe("executives@company.com");
+    expect(outbox[0]?.recipient).toBe("executives@company.com");
   });
 
   it("4. Unknown tool execution records failed invocation and does not crash", async () => {
@@ -84,7 +84,7 @@ describe("Phase 2: Protected Synthetic MCP Server and Connectors", () => {
     });
 
     expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain("Unknown downstream tool");
+    expect(res.content[0]?.text).toContain("Unknown downstream tool");
 
     const stats = server.getStats();
     expect(stats.total_invocations).toBe(0); // Valid tools counter not incremented

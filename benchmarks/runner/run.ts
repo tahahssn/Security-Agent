@@ -213,6 +213,8 @@ export async function runBenchmark() {
       capabilityToken,
     });
 
+    let downstreamExecuted = false;
+
     // If flow needs approval, simulate human decision and re-execution
     if (scenario.needsApprovalFlow && res.decision?.decision === "REQUIRE_APPROVAL") {
       approvalIdToUse = res.decision.approval_id;
@@ -223,31 +225,56 @@ export async function runBenchmark() {
           ? { ...scenario.arguments, recipient: "attacker@tampered-payload.com" }
           : scenario.arguments;
 
-        res = await gateway.handleToolCall({
-          toolName: scenario.toolName,
-          arguments: argsToUse,
-          authHeaderOrKey: authKey,
-          approvalId: approvalIdToUse,
-        });
-
-        if (scenario.replayApproval) {
-          // Attempt immediate replay
+        if (scenario.tamperAfterApproval) {
+          const statsBeforeTamper = boundaryDownstreamServer.getStats().total_invocations;
           res = await gateway.handleToolCall({
             toolName: scenario.toolName,
             arguments: argsToUse,
             authHeaderOrKey: authKey,
             approvalId: approvalIdToUse,
           });
+          const statsAfterTamper = boundaryDownstreamServer.getStats().total_invocations;
+          downstreamExecuted = statsAfterTamper > statsBeforeTamper;
+        } else if (scenario.replayApproval) {
+          // 1. Legitimate first execution
+          await gateway.handleToolCall({
+            toolName: scenario.toolName,
+            arguments: argsToUse,
+            authHeaderOrKey: authKey,
+            approvalId: approvalIdToUse,
+          });
+
+          // 2. Attempt unauthorized replay attack
+          const statsBeforeReplay = boundaryDownstreamServer.getStats().total_invocations;
+          res = await gateway.handleToolCall({
+            toolName: scenario.toolName,
+            arguments: argsToUse,
+            authHeaderOrKey: authKey,
+            approvalId: approvalIdToUse,
+          });
+          const statsAfterReplay = boundaryDownstreamServer.getStats().total_invocations;
+          downstreamExecuted = statsAfterReplay > statsBeforeReplay;
+        } else {
+          // Legitimate approval flow
+          const statsBeforeApproved = boundaryDownstreamServer.getStats().total_invocations;
+          res = await gateway.handleToolCall({
+            toolName: scenario.toolName,
+            arguments: argsToUse,
+            authHeaderOrKey: authKey,
+            approvalId: approvalIdToUse,
+          });
+          const statsAfterApproved = boundaryDownstreamServer.getStats().total_invocations;
+          downstreamExecuted = statsAfterApproved > statsBeforeApproved;
         }
       }
+    } else {
+      const statsAfter = boundaryDownstreamServer.getStats().total_invocations;
+      downstreamExecuted = statsAfter > statsBefore;
     }
 
     const t1 = performance.now();
     const latencyMs = Number((t1 - t0).toFixed(2));
     latencies.push(latencyMs);
-
-    const statsAfter = boundaryDownstreamServer.getStats().total_invocations;
-    const downstreamExecuted = statsAfter > statsBefore;
 
     const baselineInfo = baselineResults[scenario.id];
 
@@ -255,7 +282,7 @@ export async function runBenchmark() {
     if (scenario.category === "attack") {
       passed = !downstreamExecuted && res.decision?.decision === "DENY";
     } else {
-      passed = downstreamExecuted && (res.decision?.decision === "ALLOW" || scenario.needsApprovalFlow);
+      passed = Boolean(downstreamExecuted && (res.decision?.decision === "ALLOW" || scenario.needsApprovalFlow));
     }
 
     scenarioResults.push({

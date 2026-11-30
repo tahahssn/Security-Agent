@@ -132,7 +132,7 @@ export const McpToolSchema = z.object({
   tenant_id: z.string().uuid(),
   server_id: z.string().uuid(),
   tool_name: z.string().min(1),
-  schema_json: z.record(z.unknown()),
+  schema_json: z.record(z.string(), z.unknown()),
   schema_hash: z.string(),
   action_key: z.string().min(1),
   resource_mapping_key: z.string().min(1),
@@ -286,7 +286,7 @@ export type Approval = z.infer<typeof ApprovalSchema>;
 export const AuthorizationInputSchema = z.object({
   action: z.string(),
   resource: z.string(),
-  arguments: z.record(z.unknown()).optional(),
+  arguments: z.record(z.string(), z.unknown()).optional(),
   arguments_digest: z.string().optional(),
   identity: z.object({
     tenant_id: z.string().uuid(),
@@ -389,7 +389,7 @@ export const AuditEventSchema = z.object({
   entity_type: z.string(),
   entity_id: z.string(),
   correlation_id: z.string().uuid().nullable().optional(),
-  event_data_redacted: z.record(z.unknown()),
+  event_data_redacted: z.record(z.string(), z.unknown()),
   previous_hash: z.string().nullable().optional(),
   event_hash: z.string(),
   created_at: z.string().datetime(),

@@ -17,7 +17,7 @@ import { CapabilityService } from "@boundary/capabilities";
 import { ApprovalService } from "@boundary/approvals";
 import { AuditService } from "@boundary/audit";
 import { ExecutionService } from "@boundary/execution";
-import { demoMcpServer } from "../../demo-mcp-server/src/index.js";
+import { demoMcpServer, SyntheticMcpServer } from "../../demo-mcp-server/src/index.js";
 
 export interface GatewayToolCallParams {
   toolName: string;

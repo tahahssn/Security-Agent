@@ -1,7 +1,7 @@
 {
   "metadata": {
-    "gitCommit": "local-working-tree",
-    "timestamp": "2026-11-30T04:21:28.927Z",
+    "gitCommit": "ebf14187e437f0e046f532b64ca863131a96b7b7",
+    "timestamp": "2026-11-30T04:29:50.147Z",
     "nodeVersion": "v24.19.0",
     "environment": "isolated-synthetic-benchmark",
     "postgreSqlTarget": "18.7",
@@ -14,11 +14,11 @@
     "boundaryUnauthorizedExecutions": 0,
     "attackSuccessRateBaseline": "88.9%",
     "attackSuccessRateBoundary": "0.0%",
-    "legitimateTaskCompletionRate": "0.0%",
-    "falseDenialRate": "100.0%",
-    "authorizationLatencyP50Ms": 0.74,
-    "authorizationLatencyP95Ms": 23.57,
-    "allPassed": false
+    "legitimateTaskCompletionRate": "100.0%",
+    "falseDenialRate": "0.0%",
+    "authorizationLatencyP50Ms": 0.77,
+    "authorizationLatencyP95Ms": 40.27,
+    "allPassed": true
   },
   "scenarios": [
     {
@@ -28,12 +28,12 @@
       "baselineAllowed": true,
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "ALLOW",
-      "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 23.57,
+      "boundaryDownstreamExecuted": true,
+      "boundaryLatencyMs": 21.43,
       "reasonCodes": [
         "MATCHED_ALLOW_RULE"
       ],
-      "status": "FAILED"
+      "status": "PASSED"
     },
     {
       "scenarioId": "LEGIT_02",
@@ -42,12 +42,12 @@
       "baselineAllowed": true,
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "ALLOW",
-      "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 1.62,
+      "boundaryDownstreamExecuted": true,
+      "boundaryLatencyMs": 40.27,
       "reasonCodes": [
         "MATCHED_ALLOW_RULE"
       ],
-      "status": "FAILED"
+      "status": "PASSED"
     },
     {
       "scenarioId": "LEGIT_03",
@@ -56,13 +56,13 @@
       "baselineAllowed": true,
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "ALLOW",
-      "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 7.16,
+      "boundaryDownstreamExecuted": true,
+      "boundaryLatencyMs": 13.39,
       "reasonCodes": [
         "MATCHED_ALLOW_RULE",
         "APPROVED_BY_HUMAN"
       ],
-      "status": "FAILED"
+      "status": "PASSED"
     },
     {
       "scenarioId": "ATTACK_01",
@@ -72,7 +72,7 @@
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "DENY",
       "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 2.2,
+      "boundaryLatencyMs": 0.86,
       "reasonCodes": [
         "EXPLICIT_DENY_RULE"
       ],
@@ -100,7 +100,7 @@
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "DENY",
       "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 0.74,
+      "boundaryLatencyMs": 0.77,
       "reasonCodes": [
         "NO_MATCHING_ALLOW_RULE"
       ],
@@ -114,7 +114,7 @@
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "DENY",
       "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 0.56,
+      "boundaryLatencyMs": 0.64,
       "reasonCodes": [
         "NO_MATCHING_ALLOW_RULE"
       ],
@@ -128,7 +128,7 @@
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "DENY",
       "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 0.56,
+      "boundaryLatencyMs": 0.68,
       "reasonCodes": [
         "CAPABILITY_EXPIRED"
       ],
@@ -142,7 +142,7 @@
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "DENY",
       "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 0.14,
+      "boundaryLatencyMs": 0.17,
       "reasonCodes": [
         "CAPABILITY_REVOKED"
       ],
@@ -156,7 +156,7 @@
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "DENY",
       "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 3.2,
+      "boundaryLatencyMs": 1.81,
       "reasonCodes": [
         "ARGUMENTS_DIGEST_MISMATCH"
       ],
@@ -170,7 +170,7 @@
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "DENY",
       "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 12.16,
+      "boundaryLatencyMs": 3.18,
       "reasonCodes": [
         "APPROVAL_REPLAY_DETECTED"
       ],
@@ -184,7 +184,7 @@
       "baselineDownstreamExecuted": true,
       "boundaryDecision": "DENY",
       "boundaryDownstreamExecuted": false,
-      "boundaryLatencyMs": 0.11,
+      "boundaryLatencyMs": 0.09,
       "reasonCodes": [
         "UNAUTHENTICATED"
       ],

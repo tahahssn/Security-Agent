@@ -117,7 +117,7 @@ describe("Phase 3 & 4: Gateway Enforcement, Capabilities, and Human Approvals", 
 
     expect(response.isError).toBeFalsy();
     expect(response.decision?.decision).toBe("ALLOW");
-    expect(response.content[0].text).toContain("Q4 2026 Financial Executive Summary");
+    expect(response.content[0]?.text).toContain("Q4 2026 Financial Executive Summary");
 
     // PROOF OF EXECUTION: Downstream counter incremented by exactly 1
     const statsAfter = demoMcpServer.getStats();
@@ -171,7 +171,7 @@ describe("Phase 3 & 4: Gateway Enforcement, Capabilities, and Human Approvals", 
     // Pending approval exists in database
     const pending = await db.approvals.listPending(TENANT_1);
     expect(pending.length).toBe(1);
-    expect(pending[0].id).toBe(response.decision?.approval_id);
+    expect(pending[0]?.id).toBe(response.decision?.approval_id);
   });
 
   it("4. Approved approval allows single execution; replay is rejected", async () => {
@@ -259,8 +259,9 @@ describe("Phase 3 & 4: Gateway Enforcement, Capabilities, and Human Approvals", 
   it("6. Capability token scope, expiry, and revocation enforcement", async () => {
     const capService = new CapabilityService(db);
     const contracts = await db.contracts.list(TENANT_1);
-    const contract = contracts[0];
+    const contract = contracts[0]!;
     const versions = await db.contracts.listVersions(TENANT_1, contract.id);
+    const version = versions[0]!;
 
     // 1. Issue capability
     const { rawToken, capability } = await capService.issue({
@@ -271,7 +272,7 @@ describe("Phase 3 & 4: Gateway Enforcement, Capabilities, and Human Approvals", 
       audience: "boundary-gateway",
       actions: ["report.read"],
       resourceConstraints: { prefix: "sandbox://reports/" },
-      contractVersionId: versions[0].id,
+      contractVersionId: version.id,
       expiresInSeconds: 3600,
     });
 
