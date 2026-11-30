@@ -1,0 +1,43 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noImplicitAny": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "sourceMap": true,
+    "baseUrl": ".",
+    "paths": {
+      "@boundary/contracts": ["packages/contracts/src/index.ts"],
+      "@boundary/contracts/*": ["packages/contracts/src/*"],
+      "@boundary/config": ["packages/config/src/index.ts"],
+      "@boundary/config/*": ["packages/config/src/*"],
+      "@boundary/policy": ["packages/policy/src/index.ts"],
+      "@boundary/policy/*": ["packages/policy/src/*"],
+      "@boundary/identity": ["packages/identity/src/index.ts"],
+      "@boundary/identity/*": ["packages/identity/src/*"],
+      "@boundary/database": ["packages/database/src/index.ts"],
+      "@boundary/database/*": ["packages/database/src/*"],
+      "@boundary/capabilities": ["packages/capabilities/src/index.ts"],
+      "@boundary/capabilities/*": ["packages/capabilities/src/*"],
+      "@boundary/approvals": ["packages/approvals/src/index.ts"],
+      "@boundary/approvals/*": ["packages/approvals/src/*"],
+      "@boundary/connectors": ["packages/connectors/src/index.ts"],
+      "@boundary/connectors/*": ["packages/connectors/src/*"],
+      "@boundary/execution": ["packages/execution/src/index.ts"],
+      "@boundary/execution/*": ["packages/execution/src/*"],
+      "@boundary/audit": ["packages/audit/src/index.ts"],
+      "@boundary/audit/*": ["packages/audit/src/*"],
+      "@boundary/sdk-ts": ["packages/sdk-ts/src/index.ts"],
+      "@boundary/sdk-ts/*": ["packages/sdk-ts/src/*"]
+    }
+  }
+}

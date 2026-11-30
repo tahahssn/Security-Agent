@@ -1,0 +1,11 @@
+{
+    "version":  "0.1.0",
+    "name":  "@boundary/sdk-ts",
+    "main":  "./src/index.ts",
+    "scripts":  {
+                    "typecheck":  "tsc --noEmit"
+                },
+    "type":  "module",
+    "types":  "./src/index.ts",
+    "private":  true
+}

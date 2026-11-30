@@ -1,0 +1,121 @@
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    container_name: boundary-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: boundary_dev
+      POSTGRES_USER: boundary
+      POSTGRES_PASSWORD: boundary_dev_only
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - boundary_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U boundary -d boundary_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    networks:
+      - boundary_private
+
+  opa:
+    image: openpolicyagent/opa:1.10.0
+    container_name: boundary-opa
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
+    ports:
+      - "127.0.0.1:8181:8181"
+    volumes:
+      - ./policies:/policies:ro
+    healthcheck:
+      test: ["CMD", "/opa", "version"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - boundary_private
+
+  demo-mcp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: demo-mcp-server
+    container_name: boundary-demo-mcp-server
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      PORT: 3001
+    ports:
+      - "127.0.0.1:3001:3001"
+    networks:
+      - boundary_private
+
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: gateway
+    container_name: boundary-gateway
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opa:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DATABASE_URL: postgres://boundary:boundary_dev_only@postgres:5432/boundary_dev
+      OPA_URL: http://opa:8181
+      DOWNSTREAM_MCP_URL: http://demo-mcp-server:3001/mcp
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - boundary_private
+
+  control-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: control-api
+    container_name: boundary-control-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opa:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      PORT: 8080
+      DATABASE_URL: postgres://boundary:boundary_dev_only@postgres:5432/boundary_dev
+      OPA_URL: http://opa:8181
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - boundary_private
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dashboard
+    container_name: boundary-dashboard
+    restart: unless-stopped
+    depends_on:
+      - control-api
+    environment:
+      NODE_ENV: development
+      PORT: 5173
+      CONTROL_API_URL: http://control-api:8080
+    ports:
+      - "127.0.0.1:5173:5173"
+    networks:
+      - boundary_private
+
+volumes:
+  boundary_pgdata:
+
+networks:
+  boundary_private:
+    driver: bridge
