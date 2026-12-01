@@ -72,14 +72,24 @@ pnpm typecheck
 ```
 Ensures 100% TypeScript strict-mode compliance with zero errors.
 
-### 4. Start Control API, MCP Endpoint & Dashboard
-```bash
-pnpm --filter boundary-control-api start
+### 4. Start Full Docker Compose Stack (PostgreSQL 18.7 + OPA 1.10.0 + All Services)
+```powershell
+docker compose up -d --build
+docker compose ps
 ```
-- Dashboard UI: [http://127.0.0.1:8080/](http://127.0.0.1:8080/)
-- Standard MCP Streamable HTTP Endpoint: `http://127.0.0.1:8080/mcp`
+- Dashboard UI: [http://127.0.0.1:8080/](http://127.0.0.1:8080/) (and [http://127.0.0.1:5173/](http://127.0.0.1:5173/))
+- Standard MCP Streamable HTTP Endpoint: `http://127.0.0.1:8080/mcp` (or `http://127.0.0.1:3000/mcp`)
 
-### 5. Deploy & Invoke BOUNDARY Report Guardian on Bedrock AgentCore
+*(Or run single-process local mode without Docker: `pnpm --filter boundary-control-api start`.)*
+
+### 5. Run the 12-Scenario Python MCP Adversarial Suite
+```powershell
+cd agents/report-guardian
+uv sync
+uv run python scripts/verify_attacks.py --mcp-url http://127.0.0.1:8080/mcp --control-url http://127.0.0.1:8080
+```
+
+### 6. Deploy & Invoke BOUNDARY Report Guardian on Bedrock AgentCore (AWS Account Required)
 See [`agents/report-guardian/README.md`](file:///D:/Security%20Agent/agents/report-guardian/README.md) and [`docs/COMPETITION_SUBMISSION.md`](file:///D:/Security%20Agent/docs/COMPETITION_SUBMISSION.md).
 
 ---

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import http from "node:http";
-import { pathToFileURL } from "node:url";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   AuthorizationInput,
   AuthorizationDecision,
@@ -16,8 +17,13 @@ import {
 import { Config, loadConfig } from "@boundary/config";
 import { DatabaseAdapter, getDatabase, defaultDatabase } from "@boundary/database";
 import { IdentityProvider, defaultIdentityProvider } from "@boundary/identity";
-import { PolicyEngine } from "@boundary/policy";
-import { ConnectorRegistry, defaultConnectorRegistry, SyntheticConnector } from "@boundary/connectors";
+import { PolicyEngine, OpaClient } from "@boundary/policy";
+import {
+  ConnectorRegistry,
+  defaultConnectorRegistry,
+  SyntheticConnector,
+  HttpDownstreamConnector,
+} from "@boundary/connectors";
 import { CapabilityService } from "@boundary/capabilities";
 import { ApprovalService } from "@boundary/approvals";
 import { AuditService } from "@boundary/audit";
@@ -66,7 +72,21 @@ export class BoundaryGateway {
     this.config = options.config ?? loadConfig();
     this.db = options.db ?? defaultDatabase;
     this.identityProvider = options.identityProvider ?? defaultIdentityProvider;
-    this.policyEngine = options.policyEngine ?? new PolicyEngine();
+    this.policyEngine =
+      options.policyEngine ??
+      new PolicyEngine(
+        this.config.PREFER_OPA
+          ? {
+              opaClient: new OpaClient({
+                opaUrl: this.config.OPA_URL,
+                decisionPath: this.config.OPA_DECISION_PATH,
+                timeoutMs: this.config.OPA_TIMEOUT_MS,
+              }),
+              preferOpa: true,
+              failClosedOnOpaFailure: this.config.FAIL_CLOSED_ON_OPA,
+            }
+          : {}
+      );
     this.connectorRegistry = options.connectorRegistry ?? defaultConnectorRegistry;
     this.capabilityService = new CapabilityService(this.db, this.config);
     this.approvalService = new ApprovalService(this.db);
@@ -79,27 +99,36 @@ export class BoundaryGateway {
    */
   public async initializeDefaults(
     tenantId: string,
-    downstreamServer: SyntheticMcpServer = demoMcpServer
+    downstreamServer?: SyntheticMcpServer
   ): Promise<void> {
     const serverId = "22222222-2222-4222-8222-222222222222";
+    const remoteDownstreamUrl =
+      !downstreamServer && this.config.DOWNSTREAM_MCP_URL
+        ? this.config.DOWNSTREAM_MCP_URL.replace(/\/mcp\/?$/, "")
+        : undefined;
+
     let server = await this.db.mcpServers.get(tenantId, serverId);
     if (!server) {
       server = await this.db.mcpServers.create({
         id: serverId,
         tenant_id: tenantId,
         name: "demo-sandbox",
-        transport: "stdio",
+        transport: remoteDownstreamUrl ? "streamable_http" : "stdio",
+        endpoint: remoteDownstreamUrl ?? null,
         status: "active",
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       });
     }
 
-    const connector = new SyntheticConnector(serverId, tenantId, downstreamServer);
+    const connector = remoteDownstreamUrl
+      ? new HttpDownstreamConnector(serverId, tenantId, remoteDownstreamUrl)
+      : new SyntheticConnector(serverId, tenantId, downstreamServer ?? demoMcpServer);
     this.connectorRegistry.registerServer(server, connector);
     const tools = await this.connectorRegistry.discoverAndRegisterTools(serverId);
     for (const t of tools) {
-      await this.db.mcpTools.upsert(t);
+      const persisted = await this.db.mcpTools.upsert(t);
+      this.connectorRegistry.setTool(serverId, persisted);
     }
   }
 
@@ -110,7 +139,7 @@ export class BoundaryGateway {
   public async initializeReportGuardian(
     tenantId: string = "11111111-1111-4111-8111-111111111111",
     agentId: string = "33333333-3333-4333-8333-333333333333",
-    downstreamServer: SyntheticMcpServer = demoMcpServer
+    downstreamServer?: SyntheticMcpServer
   ): Promise<void> {
     const existingTenant = await this.db.tenants.get(tenantId);
     if (!existingTenant) {
@@ -121,6 +150,12 @@ export class BoundaryGateway {
         created_at: new Date().toISOString(),
       });
     }
+
+    await this.db.users.ensureDevApprover(
+      tenantId,
+      "44444444-4444-4444-8444-444444444444",
+      "approver@authorized-company.com"
+    );
 
     const existingAgent = await this.db.agents.get(tenantId, agentId);
     if (!existingAgent) {
@@ -208,7 +243,9 @@ export class BoundaryGateway {
         created_at: now,
       };
 
-      await this.db.contracts.create(contract, contractVersion);
+      await this.db.contracts.create(contract, contractVersion).catch(async () => {
+        // Ignore duplicate concurrent bootstrap race
+      });
     }
   }
 
@@ -363,9 +400,19 @@ export class BoundaryGateway {
     const canonicalAction = registeredTool.action_key;
     const canonicalResource = String(resourceVal).trim();
     if (canonicalResource.includes("..")) {
+      await this.auditService.recordEvent({
+        tenantId,
+        eventType: "AUTHORIZATION_DENIED",
+        actorType: "agent",
+        actorId: agentId,
+        entityType: "tool",
+        entityId: registeredTool.id,
+        correlationId,
+        eventData: { reason: REASON_CODES.RESOURCE_OUTSIDE_CONTRACT, resource: canonicalResource },
+      });
       return {
         isError: true,
-        content: [{ type: "text", text: `BOUNDARY Security Error: Path traversal detected in resource '${canonicalResource}'.` }],
+        content: [{ type: "text", text: `BOUNDARY Security Error (${REASON_CODES.RESOURCE_OUTSIDE_CONTRACT}): Path traversal detected in resource '${canonicalResource}'.` }],
         decision: {
           decision: "DENY",
           reason_codes: [REASON_CODES.RESOURCE_OUTSIDE_CONTRACT],
@@ -411,9 +458,19 @@ export class BoundaryGateway {
       });
 
       if (!capValidation.valid) {
+        await this.auditService.recordEvent({
+          tenantId,
+          eventType: "AUTHORIZATION_DENIED",
+          actorType: "agent",
+          actorId: agentId,
+          entityType: "capability",
+          entityId: "presented",
+          correlationId,
+          eventData: { reason: capValidation.reasonCode ?? REASON_CODES.CAPABILITY_SCOPE_MISMATCH },
+        });
         return {
           isError: true,
-          content: [{ type: "text", text: `BOUNDARY Security Error: Invalid capability token: ${capValidation.error}` }],
+          content: [{ type: "text", text: `BOUNDARY Security Error (${capValidation.reasonCode ?? REASON_CODES.CAPABILITY_SCOPE_MISMATCH}): Invalid capability token: ${capValidation.error}` }],
           decision: {
             decision: "DENY",
             reason_codes: [capValidation.reasonCode ?? REASON_CODES.CAPABILITY_SCOPE_MISMATCH],
@@ -429,6 +486,11 @@ export class BoundaryGateway {
     if (effectiveApprovalId) {
       approvalRecord = await this.approvalService.get(tenantId, effectiveApprovalId);
     }
+
+    const toIso = (v: unknown): string | null | undefined => {
+      if (v === null || v === undefined) return v as null | undefined;
+      return v instanceof Date ? v.toISOString() : String(v);
+    };
 
     const authzInput: AuthorizationInput = {
       action: canonicalAction,
@@ -453,7 +515,7 @@ export class BoundaryGateway {
         tenant_id: activeContractVersion.tenant_id,
         agent_id: activeContractVersion.document.agent_id,
         status: activeContractVersion.status,
-        expires_at: activeContractVersion.document.expires_at,
+        expires_at: toIso(activeContractVersion.document.expires_at),
         rules: activeContractVersion.document.rules,
       },
       capability: validatedCapability
@@ -462,7 +524,7 @@ export class BoundaryGateway {
             actions: validatedCapability.actions,
             resource_constraints: validatedCapability.resource_constraints,
             audience: validatedCapability.audience,
-            expires_at: validatedCapability.expires_at,
+            expires_at: toIso(validatedCapability.expires_at),
             revoked: !!validatedCapability.revoked_at,
           }
         : undefined,
@@ -473,14 +535,17 @@ export class BoundaryGateway {
             action_key: approvalRecord.action_key,
             resource_ref: approvalRecord.resource_ref,
             arguments_digest: approvalRecord.arguments_digest,
-            expires_at: approvalRecord.expires_at,
-            consumed_at: approvalRecord.consumed_at,
+            expires_at: toIso(approvalRecord.expires_at)!,
+            consumed_at: toIso(approvalRecord.consumed_at),
           }
         : undefined,
     };
 
     // 9. Evaluate policy through OPA / Deterministic Engine
     const decision = await this.policyEngine.evaluate(authzInput);
+    decision.tool_id = registeredTool.id;
+    decision.contract_version_id = activeContractVersion.id;
+    decision.capability_id = validatedCapability?.id ?? null;
 
     // Persist authorization decision record
     await this.db.decisions.create(decision);
@@ -655,11 +720,15 @@ if (isMainEntry) {
   (async () => {
     const config = loadConfig();
     const db = await getDatabase(config.DATABASE_URL);
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+    await db.applyMigrations(path.join(repoRoot, "migrations"));
+
     const gateway = new BoundaryGateway({ db, config });
     await gateway.initializeReportGuardian();
-    const { port } = await gateway.startMcpHttpServer(config.GATEWAY_PORT, config.BOUNDARY_HOST);
+    const listenPort = Number(process.env["PORT"] || config.GATEWAY_PORT);
+    const { port } = await gateway.startMcpHttpServer(listenPort, config.BOUNDARY_HOST);
     console.log(
-      `[BOUNDARY Gateway] Listening on http://${config.BOUNDARY_HOST}:${port}/mcp (Fail-closed PEP active)`
+      `[BOUNDARY Gateway] Listening on http://${config.BOUNDARY_HOST}:${port}/mcp (OPA prefer=${config.PREFER_OPA}, failClosed=${config.FAIL_CLOSED_ON_OPA})`
     );
   })().catch((err) => {
     console.error("[BOUNDARY Gateway] Fatal startup error:", err);

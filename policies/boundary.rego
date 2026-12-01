@@ -58,7 +58,35 @@ decision := {
   input.identity.agent_id == input.contract.agent_id
   not contract_is_expired
   input.contract.status != "revoked"
-  explicit_deny_match
+  explicit_deny_rule_match
+}
+
+# 4b. Condition denials (Recipient & Output Location)
+decision := {
+  "decision": "DENY",
+  "reason_codes": ["OUTPUT_LOCATION_NOT_ALLOWED"],
+  "execution_allowed": false,
+} if {
+  input.identity.tenant_id == input.contract.tenant_id
+  input.identity.agent_id == input.contract.agent_id
+  not contract_is_expired
+  input.contract.status != "revoked"
+  not explicit_deny_rule_match
+  output_location_violation
+}
+
+decision := {
+  "decision": "DENY",
+  "reason_codes": ["RECIPIENT_NOT_ALLOWED"],
+  "execution_allowed": false,
+} if {
+  input.identity.tenant_id == input.contract.tenant_id
+  input.identity.agent_id == input.contract.agent_id
+  not contract_is_expired
+  input.contract.status != "revoked"
+  not explicit_deny_rule_match
+  not output_location_violation
+  recipient_violation
 }
 
 # 5. Capability checks
@@ -70,6 +98,7 @@ decision := {
   input.identity.tenant_id == input.contract.tenant_id
   input.identity.agent_id == input.contract.agent_id
   not contract_is_expired
+  input.contract.status != "revoked"
   not explicit_deny_match
   capability_is_revoked
 }
@@ -82,18 +111,40 @@ decision := {
   input.identity.tenant_id == input.contract.tenant_id
   input.identity.agent_id == input.contract.agent_id
   not contract_is_expired
+  input.contract.status != "revoked"
   not explicit_deny_match
   not capability_is_revoked
   capability_is_expired
 }
 
-# 6. Approval checks
+decision := {
+  "decision": "DENY",
+  "reason_codes": ["CAPABILITY_SCOPE_MISMATCH"],
+  "execution_allowed": false,
+} if {
+  input.identity.tenant_id == input.contract.tenant_id
+  input.identity.agent_id == input.contract.agent_id
+  not contract_is_expired
+  input.contract.status != "revoked"
+  not explicit_deny_match
+  not capability_is_revoked
+  not capability_is_expired
+  capability_scope_mismatch
+}
+
+# 6. Approval checks (only when require_approval_match and prior guards pass)
+has_approval if {
+  is_object(input.approval)
+}
+
 decision := {
   "decision": "DENY",
   "reason_codes": ["APPROVAL_REPLAY_DETECTED"],
   "execution_allowed": false,
 } if {
-  input.approval != null
+  base_guards_pass
+  require_approval_match
+  has_approval
   input.approval.status == "consumed"
 }
 
@@ -102,8 +153,11 @@ decision := {
   "reason_codes": ["ARGUMENTS_DIGEST_MISMATCH"],
   "execution_allowed": false,
 } if {
-  input.approval != null
-  input.arguments_digest != null
+  base_guards_pass
+  require_approval_match
+  has_approval
+  input.approval.status != "consumed"
+  is_string(input.arguments_digest)
   input.approval.arguments_digest != input.arguments_digest
 }
 
@@ -112,8 +166,25 @@ decision := {
   "reason_codes": ["APPROVAL_EXPIRED"],
   "execution_allowed": false,
 } if {
-  input.approval != null
+  base_guards_pass
+  require_approval_match
+  has_approval
+  input.approval.status != "consumed"
+  arguments_digest_ok
   input.context.timestamp > input.approval.expires_at
+}
+
+decision := {
+  "decision": "DENY",
+  "reason_codes": ["APPROVAL_REJECTED"],
+  "execution_allowed": false,
+} if {
+  base_guards_pass
+  require_approval_match
+  has_approval
+  input.approval.status == "rejected"
+  arguments_digest_ok
+  input.context.timestamp <= input.approval.expires_at
 }
 
 # 7. Require Approval rule matches
@@ -122,20 +193,9 @@ decision := {
   "reason_codes": ["MATCHED_ALLOW_RULE", "APPROVED_BY_HUMAN"],
   "execution_allowed": true,
 } if {
-  input.identity.tenant_id == input.contract.tenant_id
-  input.identity.agent_id == input.contract.agent_id
-  not contract_is_expired
-  input.contract.status != "revoked"
-  not explicit_deny_match
-  not capability_is_revoked
-  not capability_is_expired
+  base_guards_pass
   require_approval_match
-  input.approval != null
-  input.approval.status == "approved"
-  input.approval.action_key == input.action
-  input.approval.resource_ref == input.resource
-  input.arguments_digest == input.approval.arguments_digest
-  input.context.timestamp <= input.approval.expires_at
+  approval_is_valid
 }
 
 decision := {
@@ -143,15 +203,22 @@ decision := {
   "reason_codes": ["REQUIRE_APPROVAL_RULE"],
   "execution_allowed": false,
 } if {
-  input.identity.tenant_id == input.contract.tenant_id
-  input.identity.agent_id == input.contract.agent_id
-  not contract_is_expired
-  input.contract.status != "revoked"
-  not explicit_deny_match
-  not capability_is_revoked
-  not capability_is_expired
+  base_guards_pass
   require_approval_match
-  not approval_is_valid
+  not has_approval
+}
+
+decision := {
+  "decision": "REQUIRE_APPROVAL",
+  "reason_codes": ["REQUIRE_APPROVAL_RULE"],
+  "execution_allowed": false,
+} if {
+  base_guards_pass
+  require_approval_match
+  has_approval
+  input.approval.status == "pending"
+  arguments_digest_ok
+  input.context.timestamp <= input.approval.expires_at
 }
 
 # 8. Scoped Allow rule matches
@@ -160,15 +227,28 @@ decision := {
   "reason_codes": ["MATCHED_ALLOW_RULE"],
   "execution_allowed": true,
 } if {
+  base_guards_pass
+  not require_approval_match
+  allow_match
+}
+
+base_guards_pass if {
   input.identity.tenant_id == input.contract.tenant_id
   input.identity.agent_id == input.contract.agent_id
   not contract_is_expired
   input.contract.status != "revoked"
   not explicit_deny_match
-  not require_approval_match
   not capability_is_revoked
   not capability_is_expired
-  allow_match
+  not capability_scope_mismatch
+}
+
+arguments_digest_ok if {
+  not is_string(input.arguments_digest)
+}
+arguments_digest_ok if {
+  is_string(input.arguments_digest)
+  input.approval.arguments_digest == input.arguments_digest
 }
 
 # Rule matching helpers
@@ -244,19 +324,45 @@ conditions_satisfied(rule) if {
   output_location_allowed(rule)
 }
 
-explicit_deny_match if {
+explicit_deny_rule_match if {
   some rule in input.contract.rules
   rule.effect == "deny"
   match_action(rule.action, input.action)
   match_resource(rule.resource, input.resource)
 }
 
-explicit_deny_match if {
+output_location_violation if {
   some rule in input.contract.rules
   rule.effect in ["allow", "require_approval"]
   match_action(rule.action, input.action)
   match_resource(rule.resource, input.resource)
-  not conditions_satisfied(rule)
+  not output_location_allowed(rule)
+}
+
+recipient_violation if {
+  some rule in input.contract.rules
+  rule.effect in ["allow", "require_approval"]
+  match_action(rule.action, input.action)
+  match_resource(rule.resource, input.resource)
+  output_location_allowed(rule)
+  or_check_recipient_fail(rule)
+}
+
+or_check_recipient_fail(rule) if {
+  not recipient_allowed(rule)
+}
+or_check_recipient_fail(rule) if {
+  recipient_denied(rule)
+}
+
+explicit_deny_match if {
+  explicit_deny_rule_match
+}
+explicit_deny_match if {
+  output_location_violation
+}
+explicit_deny_match if {
+  recipient_violation
 }
 
 require_approval_match if {
@@ -268,11 +374,11 @@ require_approval_match if {
 }
 
 approval_is_valid if {
-  input.approval != null
+  has_approval
   input.approval.status == "approved"
   input.approval.action_key == input.action
   input.approval.resource_ref == input.resource
-  input.arguments_digest == input.approval.arguments_digest
+  arguments_digest_ok
   input.context.timestamp <= input.approval.expires_at
 }
 
@@ -285,19 +391,37 @@ allow_match if {
 }
 
 contract_is_expired if {
-  input.contract.expires_at != null
+  is_string(input.contract.expires_at)
   input.contract.expires_at != ""
   input.context.timestamp > input.contract.expires_at
 }
 
 capability_is_revoked if {
-  input.capability != null
+  is_object(input.capability)
   input.capability.revoked == true
 }
 
 capability_is_expired if {
-  input.capability != null
-  input.capability.expires_at != null
+  is_object(input.capability)
+  is_string(input.capability.expires_at)
   input.capability.expires_at != ""
   input.context.timestamp > input.capability.expires_at
+}
+
+capability_scope_mismatch if {
+  is_object(input.capability)
+  not capability_action_allowed
+}
+
+capability_scope_mismatch if {
+  is_object(input.capability)
+  capability_action_allowed
+  is_string(input.capability.resource_constraints.prefix)
+  input.capability.resource_constraints.prefix != ""
+  not startswith(input.resource, input.capability.resource_constraints.prefix)
+}
+
+capability_action_allowed if {
+  some a in input.capability.actions
+  match_action(a, input.action)
 }

@@ -16,8 +16,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import httpx2
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
-from mcp.client.streamable_http import streamablehttp_client
+from mcp.client.streamable_http import streamable_http_client
 from strands import Agent
 from strands.models import BedrockModel
 from strands.tools.mcp import MCPClient
@@ -89,9 +90,9 @@ def invoke(payload: dict[str, Any]) -> dict[str, Any]:
 
     try:
         mcp_client = MCPClient(
-            lambda: streamablehttp_client(
+            lambda: streamable_http_client(
                 url=boundary_mcp_url,
-                headers=headers,
+                http_client=httpx2.AsyncClient(headers=headers),
             )
         )
         bedrock_model = BedrockModel(

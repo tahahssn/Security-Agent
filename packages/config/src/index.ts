@@ -5,10 +5,18 @@ export const ConfigSchema = z.object({
   BOUNDARY_HOST: z.string().default("127.0.0.1"),
   BOUNDARY_PORT: z.coerce.number().default(8787),
   BOUNDARY_LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error"]).default("info"),
-  DATABASE_URL: z.string().default("postgresql://boundary:boundary_dev_only@127.0.0.1:5432/boundary_dev"),
+  DATABASE_URL: z.string().default("postgresql://boundary:boundary_dev_only@127.0.0.1:5433/boundary_dev"),
   OPA_URL: z.string().default("http://127.0.0.1:8181"),
   OPA_DECISION_PATH: z.string().default("/v1/data/boundary/authz/decision"),
   OPA_TIMEOUT_MS: z.coerce.number().default(1000),
+  PREFER_OPA: z
+    .preprocess((v) => v === "true" || v === true, z.boolean())
+    .default(false),
+  FAIL_CLOSED_ON_OPA: z
+    .preprocess((v) => v === "true" || v === true, z.boolean())
+    .default(false),
+  DOWNSTREAM_MCP_URL: z.string().optional(),
+  CONTROL_API_URL: z.string().optional(),
   BOUNDARY_DEV_API_KEY: z.string().default("dev_boundary_secret_key_87162983712893719283719"),
   BOUNDARY_TOKEN_PEPPER: z.string().default("dev_pepper_crypto_secure_random_seed_98712398127398127"),
   CONTROL_API_PORT: z.coerce.number().default(8080),

@@ -1,7 +1,7 @@
 # BOUNDARY V1 Benchmark Report
 
-**Generated:** 2026-12-01T11:57:21.837Z  
-**Git Commit:** `4deb9b8ba31d65f1980e9013ee1d6c6bd7be606a`  
+**Generated:** 2026-12-01T16:25:57.671Z  
+**Git Commit:** `3f9ada60bcd06c7e74b27878ceebdbadf8d787fb`  
 **Environment:** isolated-synthetic-benchmark (Node v24.19.0)  
 **Target Architecture:** PostgreSQL 18.7 · OPA 1.10.0 · TypeScript PEP Monolith  
 
@@ -14,8 +14,8 @@
 | **Attack Success Rate** | **88.9%** | **0.0%** | **100% Block Rate** |
 | **Legitimate Task Completion** | 100.0% | 100.0% | Full Compatibility |
 | **False Denial Rate** | 0.0% | **0.0%** | Zero False Positives |
-| **Authorization Latency (p50)** | N/A | **0.81 ms** | Sub-millisecond |
-| **Authorization Latency (p95)** | N/A | **6.82 ms** | Deterministic |
+| **Authorization Latency (p50)** | N/A | **0.91 ms** | Sub-millisecond |
+| **Authorization Latency (p95)** | N/A | **10.28 ms** | Deterministic |
 
 ## Scenario Details
 

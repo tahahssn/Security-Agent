@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import http from "node:http";
+import { pathToFileURL } from "node:url";
 import { sha256Hex, canonicalJsonStringify } from "@boundary/contracts";
 
 export interface SyntheticReport {
@@ -324,3 +326,69 @@ export class SyntheticMcpServer {
 
 // Global singleton instance for demo and tests
 export const demoMcpServer = new SyntheticMcpServer();
+
+const isMainEntry =
+  typeof process !== "undefined" &&
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMainEntry) {
+  const host = process.env["BOUNDARY_HOST"] || "0.0.0.0";
+  const port = Number(process.env["PORT"] || process.env["DEMO_SERVER_PORT"] || 3001);
+
+  const server = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+    if (reqUrl.pathname === "/health" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "healthy", service: "boundary-demo-mcp-server" }));
+      return;
+    }
+    if (reqUrl.pathname === "/tools" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ tools: demoMcpServer.getToolDefinitions() }));
+      return;
+    }
+    if (reqUrl.pathname === "/stats" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          stats: demoMcpServer.getStats(),
+          outbox: demoMcpServer.getOutbox(),
+        })
+      );
+      return;
+    }
+    if (reqUrl.pathname === "/outbox" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ outbox: demoMcpServer.getOutbox() }));
+      return;
+    }
+    if (reqUrl.pathname === "/execute" && req.method === "POST") {
+      let raw = "";
+      req.on("data", (c) => {
+        raw += c;
+      });
+      req.on("end", async () => {
+        try {
+          const body = raw.trim() ? JSON.parse(raw) : {};
+          const result = await demoMcpServer.executeTool(
+            String(body.name ?? ""),
+            (body.arguments ?? {}) as Record<string, unknown>
+          );
+          res.writeHead(result.isError ? 400 : 200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(result));
+        } catch (err: any) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ isError: true, content: [{ type: "text", text: err.message }] }));
+        }
+      });
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "Not found" }));
+  });
+
+  server.listen(port, host, () => {
+    console.log(`[BOUNDARY Demo MCP Server] Listening on http://${host}:${port}`);
+  });
+}

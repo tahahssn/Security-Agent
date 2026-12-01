@@ -30,6 +30,10 @@ export interface DatabaseAdapter {
     create(tenant: Tenant): Promise<Tenant>;
     get(id: string): Promise<Tenant | null>;
   };
+  users: {
+    ensureDevApprover(tenantId: string, userId: string, email?: string): Promise<User>;
+    get(tenantId: string, id: string): Promise<User | null>;
+  };
   agents: {
     create(agent: Agent): Promise<Agent>;
     get(tenantId: string, id: string): Promise<Agent | null>;
@@ -91,6 +95,7 @@ export interface DatabaseAdapter {
  */
 export class InMemoryDatabase implements DatabaseAdapter {
   private _tenants = new Map<string, Tenant>();
+  private _users = new Map<string, User>();
   private _agents = new Map<string, Agent>();
   private _mcpServers = new Map<string, McpServer>();
   private _mcpTools = new Map<string, McpTool>();
@@ -115,6 +120,32 @@ export class InMemoryDatabase implements DatabaseAdapter {
       return t;
     },
     get: async (id: string) => this._tenants.get(id) ?? null,
+  };
+
+  users = {
+    ensureDevApprover: async (
+      tenantId: string,
+      userId: string,
+      email: string = "approver@authorized-company.com"
+    ): Promise<User> => {
+      const existing = this._users.get(userId);
+      if (existing && existing.tenant_id === tenantId) return existing;
+      const user: User = {
+        id: userId,
+        tenant_id: tenantId,
+        external_subject: "dev-approver-1",
+        email,
+        role: "approver",
+        status: "active",
+        created_at: new Date().toISOString(),
+      };
+      this._users.set(userId, user);
+      return user;
+    },
+    get: async (tenantId: string, id: string) => {
+      const u = this._users.get(id);
+      return u && u.tenant_id === tenantId ? u : null;
+    },
   };
 
   agents = {
@@ -383,6 +414,7 @@ export class PostgresDatabaseAdapter implements DatabaseAdapter {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(77319001)");
       await client.query(`
         CREATE TABLE IF NOT EXISTS _migrations (
           id serial PRIMARY KEY,
@@ -434,6 +466,40 @@ export class PostgresDatabaseAdapter implements DatabaseAdapter {
     },
   };
 
+  users = {
+    ensureDevApprover: async (
+      tenantId: string,
+      userId: string,
+      email: string = "approver@authorized-company.com"
+    ): Promise<User> => {
+      await this.pool.query(
+        `INSERT INTO users (id, tenant_id, external_subject, email, role, status)
+         VALUES ($1, $2, $3, $4, 'approver', 'active')
+         ON CONFLICT (tenant_id, external_subject) DO NOTHING`,
+        [userId, tenantId, "dev-approver-1", email]
+      );
+      const res = await this.pool.query("SELECT * FROM users WHERE tenant_id = $1 AND id = $2", [
+        tenantId,
+        userId,
+      ]);
+      if (res.rows[0]) {
+        return res.rows[0] as User;
+      }
+      const fallbackRes = await this.pool.query(
+        "SELECT * FROM users WHERE tenant_id = $1 AND external_subject = $2",
+        [tenantId, "dev-approver-1"]
+      );
+      return fallbackRes.rows[0] as User;
+    },
+    get: async (tenantId: string, id: string): Promise<User | null> => {
+      const res = await this.pool.query("SELECT * FROM users WHERE tenant_id = $1 AND id = $2", [
+        tenantId,
+        id,
+      ]);
+      return (res.rows[0] as User) ?? null;
+    },
+  };
+
   agents = {
     create: async (a: Agent): Promise<Agent> => {
       await this.pool.query(
@@ -443,15 +509,24 @@ export class PostgresDatabaseAdapter implements DatabaseAdapter {
       return a;
     },
     get: async (tenantId: string, id: string): Promise<Agent | null> => {
-      const res = await this.pool.query("SELECT * FROM agents WHERE tenant_id = $1 AND id = $2", [tenantId, id]);
+      const res = await this.pool.query(
+        "SELECT *, encode(credential_hash, 'hex') as credential_hash FROM agents WHERE tenant_id = $1 AND id = $2",
+        [tenantId, id]
+      );
       return (res.rows[0] as Agent) ?? null;
     },
     getByName: async (tenantId: string, name: string): Promise<Agent | null> => {
-      const res = await this.pool.query("SELECT * FROM agents WHERE tenant_id = $1 AND name = $2", [tenantId, name]);
+      const res = await this.pool.query(
+        "SELECT *, encode(credential_hash, 'hex') as credential_hash FROM agents WHERE tenant_id = $1 AND name = $2",
+        [tenantId, name]
+      );
       return (res.rows[0] as Agent) ?? null;
     },
     list: async (tenantId: string): Promise<Agent[]> => {
-      const res = await this.pool.query("SELECT * FROM agents WHERE tenant_id = $1 ORDER BY created_at ASC", [tenantId]);
+      const res = await this.pool.query(
+        "SELECT *, encode(credential_hash, 'hex') as credential_hash FROM agents WHERE tenant_id = $1 ORDER BY created_at ASC",
+        [tenantId]
+      );
       return res.rows as Agent[];
     },
   };
@@ -476,16 +551,17 @@ export class PostgresDatabaseAdapter implements DatabaseAdapter {
 
   mcpTools = {
     upsert: async (t: McpTool): Promise<McpTool> => {
-      await this.pool.query(
+      const res = await this.pool.query(
         `INSERT INTO mcp_tools (id, tenant_id, server_id, tool_name, schema_json, schema_hash, action_key, resource_mapping_key, enabled, discovered_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (server_id, tool_name) DO UPDATE SET
            schema_json = EXCLUDED.schema_json,
            schema_hash = EXCLUDED.schema_hash,
-           discovered_at = EXCLUDED.discovered_at`,
+           discovered_at = EXCLUDED.discovered_at
+         RETURNING *`,
         [t.id, t.tenant_id, t.server_id, t.tool_name, JSON.stringify(t.schema_json), t.schema_hash, t.action_key, t.resource_mapping_key, t.enabled, t.discovered_at]
       );
-      return t;
+      return (res.rows[0] as McpTool) ?? t;
     },
     get: async (tenantId: string, serverId: string, toolName: string): Promise<McpTool | null> => {
       const res = await this.pool.query(

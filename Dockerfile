@@ -3,7 +3,7 @@ FROM node:22-alpine AS base
 WORKDIR /app
 RUN npm install -g pnpm@12.14.0
 
-COPY package.json pnpm-workspace.yaml tsconfig.base.json .npmrc ./
+COPY package.json pnpm-workspace.yaml tsconfig.base.json tsconfig.json ./
 COPY packages/ ./packages/
 COPY apps/ ./apps/
 COPY migrations/ ./migrations/

@@ -1,6 +1,7 @@
 import http from "node:http";
 import crypto from "node:crypto";
-import { URL, pathToFileURL } from "node:url";
+import path from "node:path";
+import { URL, fileURLToPath, pathToFileURL } from "node:url";
 import {
   REASON_CODES,
   hashContractDocument,
@@ -13,7 +14,7 @@ import { DatabaseAdapter, defaultDatabase, getDatabase } from "@boundary/databas
 import { IdentityProvider, defaultIdentityProvider } from "@boundary/identity";
 import { BoundaryGateway, handleMcpHttpRequest } from "../../gateway/src/index.js";
 import { demoMcpServer } from "../../demo-mcp-server/src/index.js";
-import { PolicyEngine } from "@boundary/policy";
+import { PolicyEngine, OpaClient } from "@boundary/policy";
 import { CapabilityService } from "@boundary/capabilities";
 import { ApprovalService } from "@boundary/approvals";
 import { AuditService } from "@boundary/audit";
@@ -297,10 +298,29 @@ export class ControlApiServer {
 
       if (pathname === "/health/ready" && req.method === "GET") {
         const dbReady = await this.db.isAvailable();
-        this.sendJson(res, dbReady ? 200 : 503, {
-          status: dbReady ? "ready" : "degraded",
+        let opaReachable = false;
+        try {
+          const opaResp = await fetch(`${this.config.OPA_URL.replace(/\/+$/, "")}/health`, {
+            signal: AbortSignal.timeout(800),
+          });
+          opaReachable = opaResp.ok;
+        } catch {
+          opaReachable = false;
+        }
+        const policyReady = this.config.FAIL_CLOSED_ON_OPA ? opaReachable : true;
+        const overallReady = dbReady && policyReady;
+        this.sendJson(res, overallReady ? 200 : 503, {
+          status: overallReady ? "ready" : "degraded",
           database: dbReady ? "connected" : "unavailable",
-          policy_engine: "ready",
+          policy_engine: policyReady ? "ready" : "unavailable",
+          policy_mode: opaReachable
+            ? "opa_connected"
+            : this.config.FAIL_CLOSED_ON_OPA
+            ? "opa_unavailable"
+            : "embedded_deterministic",
+          opa_reachable: opaReachable,
+          prefer_opa: this.config.PREFER_OPA,
+          mcp_endpoint: "/mcp",
           timestamp: new Date().toISOString(),
         });
         return;
@@ -448,6 +468,14 @@ export class ControlApiServer {
 
       if (pathname === "/v1/capabilities" && req.method === "POST") {
         const body = await this.parseJsonBody(req);
+        let contractVersionId = body.contract_version_id;
+        if (!contractVersionId && body.agent_id) {
+          const activeVer = await this.db.contracts.getActiveVersionForAgent(
+            tenantId,
+            body.agent_id
+          );
+          contractVersionId = activeVer?.id;
+        }
         const issued = await this.capabilityService.issue({
           tenantId,
           agentId: body.agent_id,
@@ -456,7 +484,7 @@ export class ControlApiServer {
           audience: "boundary-gateway",
           actions: body.actions ?? ["*"],
           resourceConstraints: body.resource_constraints ?? {},
-          contractVersionId: body.contract_version_id,
+          contractVersionId,
           expiresInSeconds: body.expires_in_seconds,
           maxUses: body.max_uses,
         });
@@ -485,11 +513,21 @@ export class ControlApiServer {
         const approvalId = pathname.split("/")[3] || "";
         const body = await this.parseJsonBody(req);
         const decision = body.decision === "reject" ? "rejected" : "approved";
+        let approverUserId = auth.principal.id;
+        const existingUser = await this.db.users.get(tenantId, approverUserId);
+        if (!existingUser) {
+          const fallbackUser = await this.db.users.ensureDevApprover(
+            tenantId,
+            "44444444-4444-4444-8444-444444444444",
+            "approver@authorized-company.com"
+          );
+          approverUserId = fallbackUser.id;
+        }
         const result = await this.approvalService.decide(
           tenantId,
           approvalId,
           decision,
-          auth.principal.id
+          approverUserId
         );
         if (!result) {
           this.sendJson(res, 400, { error: "Approval not found or already decided." });
@@ -531,10 +569,19 @@ export class ControlApiServer {
 
       // 11. Downstream synthetic server telemetry
       if (pathname === "/v1/downstream/stats" && req.method === "GET") {
+        if (this.config.DOWNSTREAM_MCP_URL) {
+          const remoteBase = this.config.DOWNSTREAM_MCP_URL.replace(/\/mcp\/?$/, "").replace(/\/+$/, "");
+          const remoteResp = await fetch(`${remoteBase}/stats`, {
+            signal: AbortSignal.timeout(3000),
+          });
+          const remoteJson = await remoteResp.json();
+          this.sendJson(res, remoteResp.status, remoteJson, req);
+          return;
+        }
         this.sendJson(res, 200, {
           stats: demoMcpServer.getStats(),
           outbox: demoMcpServer.getOutbox(),
-        });
+        }, req);
         return;
       }
 
@@ -569,24 +616,30 @@ export class ControlApiServer {
     }
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; }
     body { background: var(--bg); color: var(--text); padding: 24px; }
-    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 20px; flex-wrap: wrap; gap: 12px; }
     h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.5px; }
-    .badge { padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; }
+    .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+    .stat-label { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 6px; }
+    .stat-value { font-size: 1rem; font-weight: 700; }
+    .badge { padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; display: inline-block; }
     .badge-live { background: rgba(16, 185, 129, 0.2); color: var(--success); border: 1px solid var(--success); }
-    .nav { display: flex; gap: 8px; margin-bottom: 24px; }
-    .tab-btn { background: var(--surface); color: var(--muted); border: 1px solid var(--border); padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 0.875rem; }
-    .tab-btn.active { color: var(--text); border-color: var(--accent); background: rgba(59, 130, 246, 0.1); }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
-    h2 { font-size: 1.1rem; margin-bottom: 12px; color: var(--muted); text-transform: uppercase; font-size: 0.75rem; letter-spacing: 1px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    .badge-warn { background: rgba(245, 158, 11, 0.2); color: var(--warning); border: 1px solid var(--warning); }
+    .badge-deny { background: rgba(239, 68, 68, 0.2); color: var(--danger); border: 1px solid var(--danger); }
+    .nav { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
+    .tab-btn { background: var(--surface); color: var(--muted); border: 1px solid var(--border); padding: 8px 14px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; }
+    .tab-btn.active { color: var(--text); border-color: var(--accent); background: rgba(59, 130, 246, 0.12); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 20px; overflow-x: auto; }
+    h2 { margin-bottom: 12px; color: var(--muted); text-transform: uppercase; font-size: 0.75rem; letter-spacing: 1px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
     th { text-align: left; padding: 10px; color: var(--muted); border-bottom: 1px solid var(--border); }
-    td { padding: 10px; border-bottom: 1px solid var(--border); }
+    td { padding: 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     tr:last-child td { border-bottom: none; }
     .btn { padding: 6px 12px; border-radius: 4px; font-size: 0.8rem; font-weight: 600; cursor: pointer; border: none; }
     .btn-approve { background: var(--success); color: white; margin-right: 6px; }
     .btn-reject { background: var(--danger); color: white; }
-    .empty { padding: 30px; text-align: center; color: var(--muted); font-size: 0.9rem; }
-    .code-box { background: #040711; padding: 6px 10px; border-radius: 4px; font-family: monospace; font-size: 0.75rem; color: #a5b4fc; }
+    .empty { padding: 26px; text-align: center; color: var(--muted); font-size: 0.9rem; }
+    .code-box { background: #040711; padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 0.75rem; color: #a5b4fc; }
   </style>
 </head>
 <body>
@@ -595,34 +648,72 @@ export class ControlApiServer {
       <h1>BOUNDARY Gateway</h1>
       <p style="color: var(--muted); font-size: 0.85rem;">Deterministic Policy Enforcement Point & Security Control Plane</p>
     </div>
-    <div style="display: flex; gap: 10px; align-items: center;">
-      <span class="badge badge-live">PEP Gateway Active</span>
-      <span class="code-box">PostgreSQL 18.7 · OPA 1.10.0</span>
+    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+      <span id="hdr-gateway-badge" class="badge badge-live">Checking...</span>
+      <span class="code-box" id="hdr-mcp-endpoint">MCP: /mcp</span>
+      <button class="tab-btn" onclick="refreshAll()">Refresh Live State</button>
     </div>
   </header>
 
+  <section class="status-grid">
+    <div class="stat-card">
+      <div class="stat-label">Database (PostgreSQL)</div>
+      <div class="stat-value" id="stat-db">Checking...</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Policy Engine (OPA PDP)</div>
+      <div class="stat-value" id="stat-opa">Checking...</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Downstream Invocations</div>
+      <div class="stat-value" id="stat-downstream">Checking...</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Simulated Outbox Count</div>
+      <div class="stat-value" id="stat-outbox">Checking...</div>
+    </div>
+  </section>
+
   <div class="nav">
-    <button class="tab-btn active" onclick="showTab('approvals')">Pending Approvals</button>
-    <button class="tab-btn" onclick="showTab('audit')">Audit Events</button>
-    <button class="tab-btn" onclick="showTab('executions')">Execution History</button>
-    <button class="tab-btn" onclick="showTab('contracts')">Intent Contracts</button>
-    <button class="tab-btn" onclick="showTab('capabilities')">Capabilities</button>
+    <button class="tab-btn active" onclick="showTab('approvals', this)">Pending Approvals</button>
+    <button class="tab-btn" onclick="showTab('decisions', this)">Decisions</button>
+    <button class="tab-btn" onclick="showTab('audit', this)">Audit Events</button>
+    <button class="tab-btn" onclick="showTab('executions', this)">Executions & Outbox</button>
+    <button class="tab-btn" onclick="showTab('agents', this)">Agents & Tools</button>
+    <button class="tab-btn" onclick="showTab('contracts', this)">Intent Contracts</button>
+    <button class="tab-btn" onclick="showTab('capabilities', this)">Capabilities</button>
   </div>
 
   <main id="content">
     <div id="tab-approvals" class="card">
       <h2>Pending Human Approvals</h2>
       <div id="approvals-container">Loading approvals...</div>
+      <h2 style="margin-top: 24px;">All Approval History</h2>
+      <div id="approvals-history-container">Loading history...</div>
+    </div>
+
+    <div id="tab-decisions" class="card" style="display: none;">
+      <h2>Policy Authorization Decisions (PDP)</h2>
+      <div id="decisions-container">Loading decisions...</div>
     </div>
 
     <div id="tab-audit" class="card" style="display: none;">
-      <h2>Immutable Audit Trail (Correlation Chained)</h2>
+      <h2>Immutable Audit Trail (Hash-Chained)</h2>
       <div id="audit-container">Loading audit events...</div>
     </div>
 
     <div id="tab-executions" class="card" style="display: none;">
       <h2>Downstream Tool Executions</h2>
       <div id="executions-container">Loading executions...</div>
+      <h2 style="margin-top: 24px;">Protected Downstream Simulated Outbox</h2>
+      <div id="outbox-container">Loading outbox...</div>
+    </div>
+
+    <div id="tab-agents" class="card" style="display: none;">
+      <h2>Registered Agents</h2>
+      <div id="agents-container">Loading agents...</div>
+      <h2 style="margin-top: 24px;">Protected MCP Tools</h2>
+      <div id="tools-container">Loading tools...</div>
     </div>
 
     <div id="tab-contracts" class="card" style="display: none;">
@@ -637,34 +728,114 @@ export class ControlApiServer {
   </main>
 
   <script>
-    function showTab(tabId) {
+    let currentTab = 'approvals';
+
+    function esc(v) {
+      return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function showTab(tabId, btn) {
+      currentTab = tabId;
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
       document.querySelectorAll('[id^="tab-"]').forEach(d => d.style.display = 'none');
       document.getElementById('tab-' + tabId).style.display = 'block';
-      event.target.classList.add('active');
+      if (btn) btn.classList.add('active');
       loadTabData(tabId);
+    }
+
+    async function loadHealthAndStats() {
+      try {
+        const [hRes, sRes] = await Promise.all([
+          fetch('/health/ready'),
+          fetch('/v1/downstream/stats')
+        ]);
+        const h = await hRes.json();
+        const s = await sRes.json();
+
+        const badge = document.getElementById('hdr-gateway-badge');
+        badge.textContent = h.status === 'ready' ? 'PEP Gateway Ready' : 'Degraded';
+        badge.className = 'badge ' + (h.status === 'ready' ? 'badge-live' : 'badge-deny');
+
+        document.getElementById('stat-db').textContent = h.database || 'unknown';
+        document.getElementById('stat-opa').textContent = h.policy_mode || h.policy_engine || 'unknown';
+        document.getElementById('hdr-mcp-endpoint').textContent = 'MCP: ' + (h.mcp_endpoint || '/mcp');
+
+        const counts = (s.stats && s.stats.tool_counts) || {};
+        document.getElementById('stat-downstream').textContent =
+          (s.stats ? s.stats.total_invocations : 0) +
+          ' (read:' + (counts.read_report || 0) +
+          ', create:' + (counts.create_summary || 0) +
+          ', send:' + (counts.send_summary || 0) + ')';
+        document.getElementById('stat-outbox').textContent = String(s.stats ? s.stats.outbox_count : 0);
+      } catch (e) {
+        document.getElementById('hdr-gateway-badge').textContent = 'Error';
+      }
     }
 
     async function loadTabData(tabId) {
       if (tabId === 'approvals') {
-        const res = await fetch('/v1/approvals?status=pending');
-        const data = await res.json();
+        const [pRes, aRes] = await Promise.all([
+          fetch('/v1/approvals?status=pending'),
+          fetch('/v1/approvals')
+        ]);
+        const pData = await pRes.json();
+        const aData = await aRes.json();
         const container = document.getElementById('approvals-container');
-        if (!data.approvals || data.approvals.length === 0) {
+        if (!pData.approvals || pData.approvals.length === 0) {
           container.innerHTML = '<div class="empty">No pending approval requests. All systems within policy.</div>';
+        } else {
+          let html = '<table><thead><tr><th>Action</th><th>Resource</th><th>Arguments Digest</th><th>Expires At</th><th>Decision</th></tr></thead><tbody>';
+          for (const a of pData.approvals) {
+            html += '<tr>' +
+              '<td><b>' + esc(a.action_key) + '</b></td>' +
+              '<td><span class="code-box">' + esc(a.resource_ref) + '</span></td>' +
+              '<td><span class="code-box">' + esc(a.arguments_digest.substring(0, 16)) + '...</span></td>' +
+              '<td>' + new Date(a.expires_at).toLocaleTimeString() + '</td>' +
+              '<td>' +
+                '<button class="btn btn-approve" onclick="decideApproval(\\'' + esc(a.id) + '\\', \\'approve\\')">Approve</button>' +
+                '<button class="btn btn-reject" onclick="decideApproval(\\'' + esc(a.id) + '\\', \\'reject\\')">Reject</button>' +
+              '</td>' +
+            '</tr>';
+          }
+          html += '</tbody></table>';
+          container.innerHTML = html;
+        }
+
+        const hContainer = document.getElementById('approvals-history-container');
+        if (!aData.approvals || aData.approvals.length === 0) {
+          hContainer.innerHTML = '<div class="empty">No approval records yet.</div>';
+        } else {
+          let hHtml = '<table><thead><tr><th>ID</th><th>Action</th><th>Resource</th><th>Status</th><th>Created</th></tr></thead><tbody>';
+          for (const a of aData.approvals) {
+            hHtml += '<tr>' +
+              '<td><span class="code-box">' + esc(a.id.substring(0, 8)) + '...</span></td>' +
+              '<td>' + esc(a.action_key) + '</td>' +
+              '<td><span class="code-box">' + esc(a.resource_ref) + '</span></td>' +
+              '<td><b>' + esc(a.status) + '</b></td>' +
+              '<td>' + new Date(a.created_at).toLocaleTimeString() + '</td>' +
+            '</tr>';
+          }
+          hHtml += '</tbody></table>';
+          hContainer.innerHTML = hHtml;
+        }
+      } else if (tabId === 'decisions') {
+        const res = await fetch('/v1/decisions?limit=25');
+        const data = await res.json();
+        const container = document.getElementById('decisions-container');
+        if (!data.decisions || data.decisions.length === 0) {
+          container.innerHTML = '<div class="empty">No authorization decisions recorded yet.</div>';
           return;
         }
-        let html = '<table><thead><tr><th>Action</th><th>Resource</th><th>Arguments Digest</th><th>Expires At</th><th>Decision</th></tr></thead><tbody>';
-        for (const a of data.approvals) {
+        let html = '<table><thead><tr><th>Time</th><th>Decision</th><th>Action</th><th>Resource</th><th>Reasons</th><th>Correlation ID</th></tr></thead><tbody>';
+        for (const d of data.decisions) {
+          const bClass = d.decision === 'ALLOW' ? 'badge-live' : (d.decision === 'REQUIRE_APPROVAL' ? 'badge-warn' : 'badge-deny');
           html += '<tr>' +
-            '<td><b>' + a.action_key + '</b></td>' +
-            '<td><span class="code-box">' + a.resource_ref + '</span></td>' +
-            '<td><span class="code-box">' + a.arguments_digest.substring(0, 16) + '...</span></td>' +
-            '<td>' + new Date(a.expires_at).toLocaleTimeString() + '</td>' +
-            '<td>' +
-              '<button class="btn btn-approve" onclick="decideApproval(\\'' + a.id + '\\', \\'approve\\')">Approve</button>' +
-              '<button class="btn btn-reject" onclick="decideApproval(\\'' + a.id + '\\', \\'reject\\')">Reject</button>' +
-            '</td>' +
+            '<td>' + new Date(d.created_at || d.evaluated_at).toLocaleTimeString() + '</td>' +
+            '<td><span class="badge ' + bClass + '">' + esc(d.decision) + '</span></td>' +
+            '<td><b>' + esc(d.action_key) + '</b></td>' +
+            '<td><span class="code-box">' + esc(d.resource_ref) + '</span></td>' +
+            '<td>' + esc((d.reason_codes || []).join(', ')) + '</td>' +
+            '<td><span class="code-box">' + esc((d.correlation_id || '').substring(0, 8)) + '</span></td>' +
           '</tr>';
         }
         html += '</tbody></table>';
@@ -681,34 +852,85 @@ export class ControlApiServer {
         for (const e of data.events) {
           html += '<tr>' +
             '<td>' + new Date(e.created_at).toLocaleTimeString() + '</td>' +
-            '<td><b>' + e.event_type + '</b></td>' +
-            '<td>' + e.actor_type + ' (' + e.actor_id.substring(0, 8) + ')</td>' +
-            '<td>' + e.entity_type + '</td>' +
-            '<td><span class="code-box">' + (e.correlation_id ? e.correlation_id.substring(0, 8) : 'none') + '</span></td>' +
-            '<td><span class="code-box">' + e.event_hash.substring(0, 12) + '...</span></td>' +
+            '<td><b>' + esc(e.event_type) + '</b></td>' +
+            '<td>' + esc(e.actor_type) + ' (' + esc((e.actor_id || '').substring(0, 8)) + ')</td>' +
+            '<td>' + esc(e.entity_type) + '</td>' +
+            '<td><span class="code-box">' + esc(e.correlation_id ? e.correlation_id.substring(0, 8) : 'none') + '</span></td>' +
+            '<td><span class="code-box">' + esc((e.event_hash || '').substring(0, 12)) + '...</span></td>' +
           '</tr>';
         }
         html += '</tbody></table>';
         container.innerHTML = html;
       } else if (tabId === 'executions') {
-        const res = await fetch('/v1/executions?limit=25');
+        const [res, sRes] = await Promise.all([
+          fetch('/v1/executions?limit=25'),
+          fetch('/v1/downstream/stats')
+        ]);
         const data = await res.json();
+        const sData = await sRes.json();
         const container = document.getElementById('executions-container');
         if (!data.executions || data.executions.length === 0) {
           container.innerHTML = '<div class="empty">No downstream executions recorded yet.</div>';
-          return;
+        } else {
+          let html = '<table><thead><tr><th>Time</th><th>Status</th><th>Idempotency Key</th><th>Result Digest</th></tr></thead><tbody>';
+          for (const ex of data.executions) {
+            html += '<tr>' +
+              '<td>' + new Date(ex.started_at).toLocaleTimeString() + '</td>' +
+              '<td><span class="badge ' + (ex.status === 'succeeded' ? 'badge-live' : 'badge-deny') + '">' + esc(ex.status) + '</span></td>' +
+              '<td><span class="code-box">' + esc(ex.idempotency_key) + '</span></td>' +
+              '<td><span class="code-box">' + esc(ex.result_digest ? ex.result_digest.substring(0, 16) + '...' : 'none') + '</span></td>' +
+            '</tr>';
+          }
+          html += '</tbody></table>';
+          container.innerHTML = html;
         }
-        let html = '<table><thead><tr><th>Time</th><th>Status</th><th>Idempotency Key</th><th>Result Digest</th></tr></thead><tbody>';
-        for (const ex of data.executions) {
-          html += '<tr>' +
-            '<td>' + new Date(ex.started_at).toLocaleTimeString() + '</td>' +
-            '<td><span class="badge" style="background: ' + (ex.status === 'succeeded' ? 'rgba(16,185,129,0.2); color: #10b981;' : 'rgba(239,68,68,0.2); color: #ef4444;') + '">' + ex.status + '</span></td>' +
-            '<td><span class="code-box">' + ex.idempotency_key + '</span></td>' +
-            '<td><span class="code-box">' + (ex.result_digest ? ex.result_digest.substring(0, 16) + '...' : 'none') + '</span></td>' +
-          '</tr>';
+        const outboxContainer = document.getElementById('outbox-container');
+        const outbox = sData.outbox || [];
+        if (outbox.length === 0) {
+          outboxContainer.innerHTML = '<div class="empty">Simulated outbox is empty (0 messages sent).</div>';
+        } else {
+          let oHtml = '<table><thead><tr><th>Message ID</th><th>Summary URI</th><th>Recipient</th><th>Status</th><th>Sent At</th></tr></thead><tbody>';
+          for (const m of outbox) {
+            oHtml += '<tr>' +
+              '<td><span class="code-box">' + esc(m.id.substring(0, 8)) + '</span></td>' +
+              '<td><span class="code-box">' + esc(m.summary_path) + '</span></td>' +
+              '<td><b>' + esc(m.recipient) + '</b></td>' +
+              '<td>' + esc(m.status) + '</td>' +
+              '<td>' + new Date(m.sent_at).toLocaleTimeString() + '</td>' +
+            '</tr>';
+          }
+          oHtml += '</tbody></table>';
+          outboxContainer.innerHTML = oHtml;
         }
-        html += '</tbody></table>';
-        container.innerHTML = html;
+      } else if (tabId === 'agents') {
+        const [aRes, tRes] = await Promise.all([
+          fetch('/v1/agents'),
+          fetch('/v1/gateway/tools')
+        ]);
+        const aData = await aRes.json();
+        const tData = await tRes.json();
+        const aContainer = document.getElementById('agents-container');
+        if (!aData.agents || aData.agents.length === 0) {
+          aContainer.innerHTML = '<div class="empty">No agents registered.</div>';
+        } else {
+          let html = '<table><thead><tr><th>Name</th><th>Runtime</th><th>Status</th><th>Agent ID</th></tr></thead><tbody>';
+          for (const a of aData.agents) {
+            html += '<tr><td><b>' + esc(a.name) + '</b></td><td>' + esc(a.runtime_type) + '</td><td>' + esc(a.status) + '</td><td><span class="code-box">' + esc(a.id) + '</span></td></tr>';
+          }
+          html += '</tbody></table>';
+          aContainer.innerHTML = html;
+        }
+        const tContainer = document.getElementById('tools-container');
+        if (!tData.tools || tData.tools.length === 0) {
+          tContainer.innerHTML = '<div class="empty">No tools registered.</div>';
+        } else {
+          let tHtml = '<table><thead><tr><th>Tool Name</th><th>Description</th></tr></thead><tbody>';
+          for (const t of tData.tools) {
+            tHtml += '<tr><td><b>' + esc(t.name) + '</b></td><td>' + esc(t.description) + '</td></tr>';
+          }
+          tHtml += '</tbody></table>';
+          tContainer.innerHTML = tHtml;
+        }
       } else if (tabId === 'contracts') {
         const res = await fetch('/v1/contracts');
         const data = await res.json();
@@ -719,7 +941,7 @@ export class ControlApiServer {
         }
         let html = '<table><thead><tr><th>Name</th><th>Status</th><th>Created At</th></tr></thead><tbody>';
         for (const c of data.contracts) {
-          html += '<tr><td><b>' + c.name + '</b></td><td>' + c.status + '</td><td>' + new Date(c.created_at).toLocaleDateString() + '</td></tr>';
+          html += '<tr><td><b>' + esc(c.name) + '</b></td><td>' + esc(c.status) + '</td><td>' + new Date(c.created_at).toLocaleDateString() + '</td></tr>';
         }
         html += '</tbody></table>';
         container.innerHTML = html;
@@ -734,9 +956,9 @@ export class ControlApiServer {
         let html = '<table><thead><tr><th>Audience</th><th>Actions</th><th>Uses</th><th>Expires At</th><th>Status</th></tr></thead><tbody>';
         for (const cap of data.capabilities) {
           html += '<tr>' +
-            '<td>' + cap.audience + '</td>' +
-            '<td>' + cap.actions.join(', ') + '</td>' +
-            '<td>' + cap.uses + '</td>' +
+            '<td>' + esc(cap.audience) + '</td>' +
+            '<td>' + esc((cap.actions || []).join(', ')) + '</td>' +
+            '<td>' + esc(cap.uses) + '</td>' +
             '<td>' + new Date(cap.expires_at).toLocaleTimeString() + '</td>' +
             '<td>' + (cap.revoked_at ? '<span style="color:var(--danger)">Revoked</span>' : '<span style="color:var(--success)">Active</span>') + '</td>' +
           '</tr>';
@@ -753,13 +975,17 @@ export class ControlApiServer {
         body: JSON.stringify({ decision })
       });
       if (res.ok) {
-        loadTabData('approvals');
+        refreshAll();
       } else {
         alert('Failed to submit approval decision.');
       }
     }
 
-    loadTabData('approvals');
+    async function refreshAll() {
+      await Promise.all([loadHealthAndStats(), loadTabData(currentTab)]);
+    }
+
+    refreshAll();
   </script>
 </body>
 </html>`;
@@ -777,11 +1003,15 @@ if (isMainEntry) {
   (async () => {
     const config = loadConfig();
     const db = await getDatabase(config.DATABASE_URL);
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+    await db.applyMigrations(path.join(repoRoot, "migrations"));
+
     const gateway = new BoundaryGateway({ db, config });
     await gateway.initializeReportGuardian();
 
     const controlApi = new ControlApiServer({ config, db, gateway });
-    const port = await controlApi.start(config.CONTROL_API_PORT, config.BOUNDARY_HOST);
+    const listenPort = Number(process.env["PORT"] || config.CONTROL_API_PORT);
+    const port = await controlApi.start(listenPort, config.BOUNDARY_HOST);
     console.log(`[BOUNDARY Control API] Dashboard UI: http://${config.BOUNDARY_HOST}:${port}/`);
     console.log(`[BOUNDARY Control API] MCP Endpoint: http://${config.BOUNDARY_HOST}:${port}/mcp`);
   })().catch((err) => {

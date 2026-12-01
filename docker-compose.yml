@@ -8,9 +8,9 @@ services:
       POSTGRES_USER: boundary
       POSTGRES_PASSWORD: boundary_dev_only
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
-      - boundary_pgdata:/var/lib/postgresql/data
+      - boundary_pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U boundary -d boundary_dev"]
       interval: 5s
@@ -44,6 +44,7 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: development
+      BOUNDARY_HOST: 0.0.0.0
       PORT: 3001
     ports:
       - "127.0.0.1:3001:3001"
@@ -62,12 +63,17 @@ services:
         condition: service_healthy
       opa:
         condition: service_healthy
+      demo-mcp-server:
+        condition: service_started
     environment:
       NODE_ENV: development
+      BOUNDARY_HOST: 0.0.0.0
       PORT: 3000
       DATABASE_URL: postgres://boundary:boundary_dev_only@postgres:5432/boundary_dev
       OPA_URL: http://opa:8181
-      DOWNSTREAM_MCP_URL: http://demo-mcp-server:3001/mcp
+      PREFER_OPA: "true"
+      FAIL_CLOSED_ON_OPA: "true"
+      DOWNSTREAM_MCP_URL: http://demo-mcp-server:3001
     ports:
       - "127.0.0.1:3000:3000"
     networks:
@@ -85,11 +91,17 @@ services:
         condition: service_healthy
       opa:
         condition: service_healthy
+      demo-mcp-server:
+        condition: service_started
     environment:
       NODE_ENV: development
+      BOUNDARY_HOST: 0.0.0.0
       PORT: 8080
       DATABASE_URL: postgres://boundary:boundary_dev_only@postgres:5432/boundary_dev
       OPA_URL: http://opa:8181
+      PREFER_OPA: "true"
+      FAIL_CLOSED_ON_OPA: "true"
+      DOWNSTREAM_MCP_URL: http://demo-mcp-server:3001
     ports:
       - "127.0.0.1:8080:8080"
     networks:
@@ -106,6 +118,7 @@ services:
       - control-api
     environment:
       NODE_ENV: development
+      BOUNDARY_HOST: 0.0.0.0
       PORT: 5173
       CONTROL_API_URL: http://control-api:8080
     ports:
