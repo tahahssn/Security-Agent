@@ -21,6 +21,8 @@ export const REASON_CODES = {
   REQUIRE_APPROVAL_RULE: "REQUIRE_APPROVAL_RULE",
   MATCHED_ALLOW_RULE: "MATCHED_ALLOW_RULE",
   RESOURCE_OUTSIDE_CONTRACT: "RESOURCE_OUTSIDE_CONTRACT",
+  RECIPIENT_NOT_ALLOWED: "RECIPIENT_NOT_ALLOWED",
+  OUTPUT_LOCATION_NOT_ALLOWED: "OUTPUT_LOCATION_NOT_ALLOWED",
   CAPABILITY_MISSING: "CAPABILITY_MISSING",
   CAPABILITY_EXPIRED: "CAPABILITY_EXPIRED",
   CAPABILITY_REVOKED: "CAPABILITY_REVOKED",
@@ -166,10 +168,18 @@ export type TrustedExecutionContext = z.infer<typeof TrustedExecutionContextSche
 export const RuleEffectSchema = z.enum(["allow", "deny", "require_approval"]);
 export type RuleEffect = z.infer<typeof RuleEffectSchema>;
 
+export const RuleConditionsSchema = z.object({
+  allowed_recipients: z.array(z.string()).optional(),
+  denied_recipients: z.array(z.string()).optional(),
+  output_prefix: z.string().optional(),
+});
+export type RuleConditions = z.infer<typeof RuleConditionsSchema>;
+
 export const ContractRuleSchema = z.object({
   effect: RuleEffectSchema,
   action: z.string(), // Exact string or wildcard '*'
   resource: z.string(), // URI / path pattern e.g. 'sandbox://reports/*'
+  conditions: RuleConditionsSchema.optional(),
   description: z.string().optional(),
 });
 export type ContractRule = z.infer<typeof ContractRuleSchema>;

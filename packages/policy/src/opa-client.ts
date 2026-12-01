@@ -23,7 +23,7 @@ export interface OpaResponseData {
 
 const OpaEnvelopeSchema = z.object({
   result: z.object({
-    decision: DecisionSchema,
+    decision: z.enum(["ALLOW", "DENY", "REQUIRE_APPROVAL"]),
     reason_codes: z.array(z.string()),
     execution_allowed: z.boolean(),
   }),

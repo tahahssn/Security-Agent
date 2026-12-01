@@ -19,6 +19,7 @@ export function matchAction(pattern: string, actual: string): boolean {
 }
 
 export function matchResource(pattern: string, actual: string): boolean {
+  if (actual.includes("..")) return false;
   if (pattern === "*") return true;
   if (pattern === actual) return true;
   if (pattern.endsWith("*")) {
@@ -26,6 +27,57 @@ export function matchResource(pattern: string, actual: string): boolean {
     return actual.startsWith(prefix);
   }
   return false;
+}
+
+export function matchRecipient(pattern: string, recipient: string): boolean {
+  const normPattern = pattern.trim().toLowerCase();
+  const normRecipient = recipient.trim().toLowerCase();
+  if (!normRecipient) return false;
+  if (normPattern === "*") return true;
+  if (normPattern === normRecipient) return true;
+  if (normPattern.startsWith("*@")) {
+    const domain = normPattern.slice(1); // includes '@'
+    return normRecipient.endsWith(domain) && normRecipient.indexOf("@") > 0;
+  }
+  return false;
+}
+
+export function checkRuleConditions(
+  rule: AuthorizationInput["contract"]["rules"][number],
+  args: Record<string, unknown> | undefined
+): { ok: true } | { ok: false; reasonCode: ReasonCode } {
+  const cond = rule.conditions;
+  if (!cond) return { ok: true };
+
+  if (cond.output_prefix) {
+    const outputPath = args?.["output_path"];
+    if (outputPath !== undefined && outputPath !== null) {
+      if (
+        typeof outputPath !== "string" ||
+        outputPath.includes("..") ||
+        !outputPath.startsWith(cond.output_prefix)
+      ) {
+        return { ok: false, reasonCode: REASON_CODES.OUTPUT_LOCATION_NOT_ALLOWED };
+      }
+    }
+  }
+
+  const rawRecipient = args?.["recipient"];
+  const recipientStr = typeof rawRecipient === "string" ? rawRecipient.trim() : "";
+
+  if (cond.denied_recipients && cond.denied_recipients.length > 0 && recipientStr) {
+    if (cond.denied_recipients.some((p) => matchRecipient(p, recipientStr))) {
+      return { ok: false, reasonCode: REASON_CODES.RECIPIENT_NOT_ALLOWED };
+    }
+  }
+
+  if (cond.allowed_recipients && cond.allowed_recipients.length > 0) {
+    if (!recipientStr || !cond.allowed_recipients.some((p) => matchRecipient(p, recipientStr))) {
+      return { ok: false, reasonCode: REASON_CODES.RECIPIENT_NOT_ALLOWED };
+    }
+  }
+
+  return { ok: true };
 }
 
 /**
@@ -141,14 +193,27 @@ export function evaluateRegoDeterministic(inputRaw: unknown): EvaluatorResult {
   }
 
   // 6. Require Approval rule check
-  const requireApproval = input.contract.rules.some(
+  const matchingRequireApprovalRules = input.contract.rules.filter(
     (r) =>
       r.effect === "require_approval" &&
       matchAction(r.action, input.action) &&
       matchResource(r.resource, input.resource)
   );
 
-  if (requireApproval) {
+  if (matchingRequireApprovalRules.length > 0) {
+    const validRequireRule = matchingRequireApprovalRules.find(
+      (r) => checkRuleConditions(r, input.arguments).ok
+    );
+    if (!validRequireRule) {
+      const failedCheck = checkRuleConditions(matchingRequireApprovalRules[0]!, input.arguments);
+      const reasonCode = !failedCheck.ok ? failedCheck.reasonCode : REASON_CODES.EXPLICIT_DENY_RULE;
+      return {
+        decision: DECISION_ENUM.DENY,
+        reason_codes: [reasonCode],
+        execution_allowed: false,
+      };
+    }
+
     if (input.approval) {
       if (input.approval.status === "consumed") {
         return {
@@ -199,14 +264,27 @@ export function evaluateRegoDeterministic(inputRaw: unknown): EvaluatorResult {
   }
 
   // 7. Scoped Allow rule check
-  const matchedAllow = input.contract.rules.some(
+  const matchingAllowRules = input.contract.rules.filter(
     (r) =>
       r.effect === "allow" &&
       matchAction(r.action, input.action) &&
       matchResource(r.resource, input.resource)
   );
 
-  if (matchedAllow) {
+  if (matchingAllowRules.length > 0) {
+    const validAllowRule = matchingAllowRules.find(
+      (r) => checkRuleConditions(r, input.arguments).ok
+    );
+    if (!validAllowRule) {
+      const failedCheck = checkRuleConditions(matchingAllowRules[0]!, input.arguments);
+      const reasonCode = !failedCheck.ok ? failedCheck.reasonCode : REASON_CODES.EXPLICIT_DENY_RULE;
+      return {
+        decision: DECISION_ENUM.DENY,
+        reason_codes: [reasonCode],
+        execution_allowed: false,
+      };
+    }
+
     return {
       decision: DECISION_ENUM.ALLOW,
       reason_codes: [REASON_CODES.MATCHED_ALLOW_RULE],

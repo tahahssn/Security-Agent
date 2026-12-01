@@ -104,6 +104,10 @@ export class SyntheticMcpServer {
               type: "string",
               description: "Summary markdown content",
             },
+            output_path: {
+              type: "string",
+              description: "Optional approved output URI (must be under sandbox://outbox/)",
+            },
           },
           required: ["source_path", "summary_title", "content"],
         },
@@ -196,7 +200,16 @@ export class SyntheticMcpServer {
         const sourcePath = String(args["source_path"] ?? "");
         const title = String(args["summary_title"] ?? "");
         const content = String(args["content"] ?? "");
-        const summaryUri = `sandbox://outbox/summary_${Date.now()}.md`;
+        const requestedOutputPath = args["output_path"] ? String(args["output_path"]) : undefined;
+        const summaryUri = requestedOutputPath ?? `sandbox://outbox/summary_${Date.now()}.md`;
+
+        if (!summaryUri.startsWith("sandbox://outbox/") || summaryUri.includes("..")) {
+          throw new Error(`Invalid summary output location: ${summaryUri}`);
+        }
+        if (!SYNTHETIC_REPORTS[sourcePath]) {
+          throw new Error(`Source report not found: ${sourcePath}`);
+        }
+
         this.summaries[summaryUri] = content;
 
         this.executionHistory.push({
@@ -214,6 +227,7 @@ export class SyntheticMcpServer {
               text: JSON.stringify({
                 status: "created",
                 summary_uri: summaryUri,
+                source_path: sourcePath,
                 title,
                 bytes_written: Buffer.byteLength(content, "utf8"),
               }),

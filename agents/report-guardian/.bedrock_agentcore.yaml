@@ -1,0 +1,18 @@
+default_agent: BoundaryReportGuardian
+agents:
+  BoundaryReportGuardian:
+    name: BoundaryReportGuardian
+    entrypoint: src/main.py
+    platform: linux/arm64
+    container_runtime: none
+    aws:
+      region: us-east-1
+      network_configuration:
+        network_mode: PUBLIC
+    bedrock_agentcore:
+      agent_id: null
+      agent_arn: null
+    environment:
+      BEDROCK_MODEL_ID: us.anthropic.claude-sonnet-4-20250514-v1:0
+      BOUNDARY_MCP_URL: http://127.0.0.1:8080/mcp
+      # Set BOUNDARY_API_KEY via deployment runtime env or `agentcore deploy --env`, never commit real secrets.

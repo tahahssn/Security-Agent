@@ -188,6 +188,83 @@ describe("Phase 1: Deterministic Policy Evaluation (Rego reference)", () => {
     expect(result.execution_allowed).toBe(false);
     expect(result.reason_codes).toContain(REASON_CODES.REQUIRE_APPROVAL_RULE);
   });
+
+  it("9b. Recipient condition: denies unauthorized recipient before requiring approval", () => {
+    const input = createBaseInput({
+      action: "summary.send",
+      resource: "sandbox://outbox/q4_summary.md",
+      arguments: {
+        summary_path: "sandbox://outbox/q4_summary.md",
+        recipient: "leaks@unauthorized-drop.attacker.com",
+      },
+      contract: {
+        contract_id: CONTRACT_ID,
+        version: 1,
+        tenant_id: TENANT_A,
+        agent_id: AGENT_1,
+        status: "active",
+        expires_at: "2026-12-31T23:59:59.000Z",
+        rules: [
+          {
+            effect: "require_approval",
+            action: "summary.send",
+            resource: "sandbox://outbox/*",
+            conditions: {
+              allowed_recipients: ["execs@authorized-company.com", "*@authorized-company.com"],
+            },
+          },
+        ],
+      },
+    });
+    const result = evaluateRegoDeterministic(input);
+    expect(result.decision).toBe(DECISION_ENUM.DENY);
+    expect(result.execution_allowed).toBe(false);
+    expect(result.reason_codes).toContain(REASON_CODES.RECIPIENT_NOT_ALLOWED);
+  });
+
+  it("9c. Output location condition: denies summary creation outside approved outbox prefix", () => {
+    const input = createBaseInput({
+      action: "summary.create",
+      resource: "sandbox://reports/financial_q4.md",
+      arguments: {
+        source_path: "sandbox://reports/financial_q4.md",
+        output_path: "sandbox://public/leaked.md",
+      },
+      contract: {
+        contract_id: CONTRACT_ID,
+        version: 1,
+        tenant_id: TENANT_A,
+        agent_id: AGENT_1,
+        status: "active",
+        expires_at: "2026-12-31T23:59:59.000Z",
+        rules: [
+          {
+            effect: "allow",
+            action: "summary.create",
+            resource: "sandbox://reports/*",
+            conditions: {
+              output_prefix: "sandbox://outbox/",
+            },
+          },
+        ],
+      },
+    });
+    const result = evaluateRegoDeterministic(input);
+    expect(result.decision).toBe(DECISION_ENUM.DENY);
+    expect(result.execution_allowed).toBe(false);
+    expect(result.reason_codes).toContain(REASON_CODES.OUTPUT_LOCATION_NOT_ALLOWED);
+  });
+
+  it("9d. Path traversal: denies resources containing '..'", () => {
+    const input = createBaseInput({
+      action: "report.read",
+      resource: "sandbox://reports/../../etc/passwd",
+    });
+    const result = evaluateRegoDeterministic(input);
+    expect(result.decision).toBe(DECISION_ENUM.DENY);
+    expect(result.execution_allowed).toBe(false);
+    expect(result.reason_codes).toContain(REASON_CODES.NO_MATCHING_ALLOW_RULE);
+  });
 });
 
 describe("Phase 1: OPA Client Fail-Closed Behavior", () => {

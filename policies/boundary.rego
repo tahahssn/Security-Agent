@@ -175,12 +175,73 @@ decision := {
 match_action(pattern, actual) if pattern == "*"
 match_action(pattern, actual) if pattern == actual
 
-match_resource(pattern, actual) if pattern == "*"
-match_resource(pattern, actual) if pattern == actual
 match_resource(pattern, actual) if {
+  not contains(actual, "..")
+  pattern == "*"
+}
+match_resource(pattern, actual) if {
+  not contains(actual, "..")
+  pattern == actual
+}
+match_resource(pattern, actual) if {
+  not contains(actual, "..")
   endswith(pattern, "*")
   prefix := substring(pattern, 0, count(pattern) - 1)
   startswith(actual, prefix)
+}
+
+match_recipient(pattern, actual) if lower(trim_space(pattern)) == "*"
+match_recipient(pattern, actual) if lower(trim_space(pattern)) == lower(trim_space(actual))
+match_recipient(pattern, actual) if {
+  p := lower(trim_space(pattern))
+  a := lower(trim_space(actual))
+  startswith(p, "*@")
+  domain := substring(p, 1, count(p) - 1)
+  endswith(a, domain)
+  contains(a, "@")
+}
+
+recipient_allowed(rule) if {
+  not rule.conditions
+}
+recipient_allowed(rule) if {
+  not rule.conditions.allowed_recipients
+}
+recipient_allowed(rule) if {
+  count(rule.conditions.allowed_recipients) == 0
+}
+recipient_allowed(rule) if {
+  is_string(input.arguments.recipient)
+  some p in rule.conditions.allowed_recipients
+  match_recipient(p, input.arguments.recipient)
+}
+
+recipient_denied(rule) if {
+  rule.conditions.denied_recipients
+  is_string(input.arguments.recipient)
+  some p in rule.conditions.denied_recipients
+  match_recipient(p, input.arguments.recipient)
+}
+
+output_location_allowed(rule) if {
+  not rule.conditions
+}
+output_location_allowed(rule) if {
+  not rule.conditions.output_prefix
+}
+output_location_allowed(rule) if {
+  not input.arguments.output_path
+}
+output_location_allowed(rule) if {
+  is_string(input.arguments.output_path)
+  not contains(input.arguments.output_path, "..")
+  startswith(input.arguments.output_path, rule.conditions.output_prefix)
+}
+
+conditions_satisfied(rule) if {
+  recipient_allowed(rule)
+  not recipient_denied(rule)
+  output_location_allowed(rule)
 }
 
 explicit_deny_match if {
@@ -190,11 +251,20 @@ explicit_deny_match if {
   match_resource(rule.resource, input.resource)
 }
 
+explicit_deny_match if {
+  some rule in input.contract.rules
+  rule.effect in ["allow", "require_approval"]
+  match_action(rule.action, input.action)
+  match_resource(rule.resource, input.resource)
+  not conditions_satisfied(rule)
+}
+
 require_approval_match if {
   some rule in input.contract.rules
   rule.effect == "require_approval"
   match_action(rule.action, input.action)
   match_resource(rule.resource, input.resource)
+  conditions_satisfied(rule)
 }
 
 approval_is_valid if {
@@ -211,6 +281,7 @@ allow_match if {
   rule.effect == "allow"
   match_action(rule.action, input.action)
   match_resource(rule.resource, input.resource)
+  conditions_satisfied(rule)
 }
 
 contract_is_expired if {

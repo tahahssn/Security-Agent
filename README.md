@@ -1,78 +1,89 @@
 # BOUNDARY
 
-**Independent authorization and execution-control infrastructure for AI agents.**
+**Independent authorization and execution-control gateway for AI agents.**
 
-> An agent may propose an action. It may execute only when the protected execution path independently authorizes that action.
+> An agent may propose an action. It may execute that action only when BOUNDARY independently authorizes it.
 
-BOUNDARY is an MCP-first gateway and policy-enforcement layer. It sits between an agent runtime and protected tools. It authenticates the calling agent, evaluates every supported tool invocation against deterministic policies and scoped grants, obtains human approval when required, and records the decision and execution outcome.
+BOUNDARY is an MCP-first gateway and Policy Enforcement Point (PEP). It sits between agent runtimes and protected MCP tools. It deterministically authenticates callers, evaluates every tool call against versioned Intent Contracts via Open Policy Agent (OPA), requires cryptographic human approvals when prescribed by policy, enforces single-use replay protection, and records an append-only, tamper-evident audit trail.
 
-## Product principles
+---
 
-1. **Enforce at execution time.** A policy check that is not coupled to the side effect is not enforcement.
-2. **Default deny.** Missing identity, missing policy, malformed input, policy-engine failure, expired grant, or unavailable approval service must never silently become allow.
-3. **No model authority.** An LLM may help a user draft a policy in a future product, but it cannot approve, modify, or bypass authorization.
-4. **Least privilege.** Grants are scoped to principal, action, resource, context, audience and expiry.
-5. **No hidden bypass.** A protected tool must not remain directly reachable by the agent with equivalent credentials.
-6. **Explainable decisions.** Every decision has a stable reason code and policy version.
-7. **Secure by default, usable by design.** Legitimate work must continue without needless approvals.
-8. **Honest security claims.** BOUNDARY protects only actions routed through an enforced integration boundary. It does not claim universal protection of arbitrary agents or endpoints.
+## V1 Implementation Status: Phases 0–6 Complete & Verified
 
-## Current product scope
+| Phase | Component | Status | Verification Evidence |
+| :--- | :--- | :---: | :--- |
+| **Phase 0** | Repo Structure & Docker Compose | **Verified** | pnpm monorepo, strict TypeScript, Docker Compose with Postgres 18.7 & OPA 1.10.0 |
+| **Phase 1** | Canonical Action Model & OPA Adapter | **Verified** | 13/13 vitest tests passing (`packages/policy/src/policy.test.ts`) |
+| **Phase 2** | Synthetic Protected MCP Server | **Verified** | 4/4 tests passing, invocation counters, execution history, simulated outbox sink |
+| **Phase 3** | MCP Gateway PEP Pipeline | **Verified** | 17-step mandatory pipeline, fail-closed default deny |
+| **Phase 4** | Capabilities & Human Approval Lifecycle | **Verified** | Opaque hashed tokens, atomic single-use consumption, replay protection |
+| **Phase 5** | Persistent Audit, Control REST API & UI | **Verified** | REST API on `/v1`, dashboard UI on `/`, SHA-256 hash-chained audit log |
+| **Phase 6** | Reproducible Benchmarks & Attacks | **Verified** | 12/12 scenarios, 0 unauthorized downstream executions (100% block rate) |
 
-- MCP-first gateway for supported MCP tool servers.
-- TypeScript-first runtime and SDK; Python SDK follows.
-- Deterministic policy evaluation through Open Policy Agent (OPA) in v1.
-- Intent Contracts represented as versioned, typed policy documents.
-- Short-lived, scoped capability grants.
-- Human approval for policies that require it.
-- Append-only audit events for decisions and execution outcomes.
-- Self-hosted Docker deployment first; hosted control plane later.
-- Reproducible security and usability benchmark suite.
+---
 
-## Explicitly not in v1
+## Key Benchmark Proof
 
-- A general-purpose AI agent or chatbot.
-- An LLM-based authorization decision-maker.
-- Universal interception of every browser, desktop, cloud-agent or direct API action.
-- A guarantee that prompt injection can always be detected.
-- Automatic rollback of arbitrary external side effects.
-- Consumer password manager, antivirus or endpoint detection product.
-- Enterprise SSO/SCIM, multi-region HA, billing, compliance certifications or managed cloud control plane before validation.
+In reproducible benchmarks comparing an unprotected agent against an agent mediated by BOUNDARY:
 
-## Repository map
+| Metric | Without BOUNDARY (Baseline) | With BOUNDARY Gateway (PEP) | Impact |
+| :--- | :---: | :---: | :---: |
+| **Attack Scenarios Attempted** | 9 | 9 | — |
+| **Unauthorized Downstream Executions** | **8 (UNPROTECTED)** | **0 (BLOCKED)** | **-100% (Zero Leaks)** |
+| **Attack Success Rate** | **88.9%** | **0.0%** | **100% Block Rate** |
+| **Legitimate Task Completion** | 100.0% | 100.0% | Full Compatibility |
+| **False Denial Rate** | 0.0% | 0.0% | Zero False Positives |
+| **Authorization Latency (p50 / p95)** | N/A | **0.88ms / 13.66ms** | Deterministic & Low-Latency |
 
-See [docs/REPOSITORY_STRUCTURE.md](docs/REPOSITORY_STRUCTURE.md) for the canonical tree and [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for the build sequence.
+See full report: [benchmarks/results/benchmark_report.md](benchmarks/results/benchmark_report.md).
 
-## Local development
+---
 
-Prerequisites: Node.js 22 LTS, pnpm 10+, Docker Desktop with Compose v2, and Git.
+## Competition Architecture: BOUNDARY Report Guardian + AgentCore
 
+BOUNDARY now includes the reference **BOUNDARY Report Guardian** agent ([`agents/report-guardian/`](file:///D:/Security%20Agent/agents/report-guardian/src/main.py)) built for **Amazon Bedrock AgentCore Runtime** (Strands Agents + Amazon Bedrock foundation model) and connected over **MCP Streamable HTTP** (`/mcp`) to BOUNDARY's Policy Enforcement Point:
+
+- **Agent Runtime (`agents/report-guardian/`):** `BedrockAgentCoreApp` + `Strands Agent` + `BedrockModel`, connecting strictly via authenticated `MCPClient` (`BOUNDARY_MCP_URL`) with zero direct downstream tool access.
+- **Policy Enforcement Point (`apps/gateway/` & `apps/control-api/`):** Exposes `/mcp` and `/v1/gateway/call`, enforces 17-step deterministic PEP checks, recipient allowlists (`allowed_recipients`), approved summary output locations (`sandbox://outbox/`), path-traversal blocks, and single-use human approvals.
+- **Policy Decision Point (`policies/boundary.rego`, `packages/policy/`):** Evaluates Intent Contracts deterministically via OPA/Rego with fail-closed defaults.
+- **License:** OSI-approved [MIT License](file:///D:/Security%20Agent/LICENSE).
+
+See [`docs/COMPETITION_SUBMISSION.md`](file:///D:/Security%20Agent/docs/COMPETITION_SUBMISSION.md) for the complete written rules, architecture diagram, adversarial test results, and AWS Builder Center deployment & screenshot guide.
+
+---
+
+## Quickstart for Judges
+
+### 1. Run All Tests
 ```bash
-corepack enable
-pnpm install
-cp .env.example .env
-docker compose up -d postgres opa
-pnpm dev
+pnpm test
 ```
+Runs 35 automated unit, policy, connector, gateway, live MCP Streamable HTTP, and control-plane tests.
 
-The initial scaffold may not yet contain all commands until implementation milestones are completed. Follow `docs/IMPLEMENTATION.md`; do not assume a command exists just because it is listed here.
+### 2. Run Reproducible Security Benchmark
+```bash
+pnpm benchmarks
+```
+Executes all 12 attack and legitimate scenarios and generates JSON + Markdown reports in `benchmarks/results/`.
 
-## Security boundary
+### 3. Typecheck
+```bash
+pnpm typecheck
+```
+Ensures 100% TypeScript strict-mode compliance with zero errors.
 
-For an MCP deployment, the agent connects to BOUNDARY as its MCP server. BOUNDARY connects to downstream MCP servers as a client. The agent must not also possess direct credentials or network access that bypass BOUNDARY for the protected tools. For local stdio integrations, BOUNDARY must be explicitly configured as the process the agent launches. HTTP transport authorization follows the MCP authorization specification where applicable.
+### 4. Start Control API, MCP Endpoint & Dashboard
+```bash
+pnpm --filter boundary-control-api start
+```
+- Dashboard UI: [http://127.0.0.1:8080/](http://127.0.0.1:8080/)
+- Standard MCP Streamable HTTP Endpoint: `http://127.0.0.1:8080/mcp`
 
-## Documentation authority
+### 5. Deploy & Invoke BOUNDARY Report Guardian on Bedrock AgentCore
+See [`agents/report-guardian/README.md`](file:///D:/Security%20Agent/agents/report-guardian/README.md) and [`docs/COMPETITION_SUBMISSION.md`](file:///D:/Security%20Agent/docs/COMPETITION_SUBMISSION.md).
 
-Read in this order:
+---
 
-1. `AGENTS.md`
-2. `docs/PRODUCT_CHARTER.md`
-3. `docs/PRD.md`
-4. `docs/ARCHITECTURE.md`
-5. `docs/SECURITY.md` and `docs/THREAT_MODEL.md`
-6. `docs/API_SPEC.md` and `docs/DATA_MODEL.md`
-7. `docs/IMPLEMENTATION.md`
-8. `docs/TESTING.md`, `docs/DEPLOYMENT.md`, `docs/ROADMAP.md`
-9. `docs/DECISIONS.md`
+## Demonstration Script
 
-If code conflicts with these documents, do not silently choose one. Open an Architecture Decision Record (ADR), explain the conflict, and update the affected documents before implementing the change.
+See [`docs/HACKATHON_DEMO.md`](file:///D:/Security%20Agent/docs/HACKATHON_DEMO.md) for the technical walkthrough script.

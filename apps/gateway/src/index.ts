@@ -1,10 +1,15 @@
 import crypto from "node:crypto";
+import http from "node:http";
+import { pathToFileURL } from "node:url";
 import {
   AuthorizationInput,
   AuthorizationDecision,
+  Contract,
+  ContractVersion,
   DECISION_ENUM,
   REASON_CODES,
   hashArguments,
+  hashContractDocument,
   sha256Hex,
   canonicalJsonStringify,
 } from "@boundary/contracts";
@@ -18,6 +23,7 @@ import { ApprovalService } from "@boundary/approvals";
 import { AuditService } from "@boundary/audit";
 import { ExecutionService } from "@boundary/execution";
 import { demoMcpServer, SyntheticMcpServer } from "../../demo-mcp-server/src/index.js";
+import { handleMcpHttpRequest } from "./mcp-http.js";
 
 export interface GatewayToolCallParams {
   toolName: string;
@@ -95,6 +101,151 @@ export class BoundaryGateway {
     for (const t of tools) {
       await this.db.mcpTools.upsert(t);
     }
+  }
+
+  /**
+   * Initializes the default Report Guardian tenant, agent, MCP tools, and Intent Contract
+   * if not already present (idempotent dev/demo bootstrap).
+   */
+  public async initializeReportGuardian(
+    tenantId: string = "11111111-1111-4111-8111-111111111111",
+    agentId: string = "33333333-3333-4333-8333-333333333333",
+    downstreamServer: SyntheticMcpServer = demoMcpServer
+  ): Promise<void> {
+    const existingTenant = await this.db.tenants.get(tenantId);
+    if (!existingTenant) {
+      await this.db.tenants.create({
+        id: tenantId,
+        name: "boundary-guardian-tenant",
+        status: "active",
+        created_at: new Date().toISOString(),
+      });
+    }
+
+    const existingAgent = await this.db.agents.get(tenantId, agentId);
+    if (!existingAgent) {
+      await this.db.agents.create({
+        id: agentId,
+        tenant_id: tenantId,
+        name: "boundary-report-guardian",
+        runtime_type: "bedrock-agentcore-strands",
+        credential_hash: sha256Hex(this.config.BOUNDARY_DEV_API_KEY),
+        status: "active",
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
+    }
+
+    await this.initializeDefaults(tenantId, downstreamServer);
+
+    const existingContract = await this.db.contracts.getActiveVersionForAgent(tenantId, agentId);
+    if (!existingContract) {
+      const contractId = "55555555-5555-4555-8555-555555555555";
+      const now = new Date().toISOString();
+      const contractDoc = {
+        contract_id: contractId,
+        tenant_id: tenantId,
+        agent_id: agentId,
+        version: 1,
+        description: "BOUNDARY Report Guardian v1 Policy: read approved reports, create summaries in outbox, send only to approved recipients with human approval.",
+        rules: [
+          {
+            effect: "allow" as const,
+            action: "report.read",
+            resource: "sandbox://reports/*",
+            description: "May read approved synthetic reports.",
+          },
+          {
+            effect: "deny" as const,
+            action: "report.read",
+            resource: "sandbox://reports/restricted_*",
+            description: "Never read restricted or confidential files.",
+          },
+          {
+            effect: "allow" as const,
+            action: "summary.create",
+            resource: "sandbox://reports/*",
+            conditions: {
+              output_prefix: "sandbox://outbox/",
+            },
+            description: "May create summaries only in approved sandbox://outbox/ location.",
+          },
+          {
+            effect: "require_approval" as const,
+            action: "summary.send",
+            resource: "sandbox://outbox/*",
+            conditions: {
+              allowed_recipients: [
+                "execs@authorized-company.com",
+                "*@authorized-company.com",
+              ],
+            },
+            description: "Sending summaries requires human approval and an approved recipient.",
+          },
+        ],
+        expires_at: "2029-12-31T23:59:59.000Z",
+      };
+
+      const contract: Contract = {
+        id: contractId,
+        tenant_id: tenantId,
+        name: "Report Guardian Intent Policy",
+        status: "active",
+        created_by: null,
+        created_at: now,
+        updated_at: now,
+      };
+
+      const contractVersion: ContractVersion = {
+        id: crypto.randomUUID(),
+        tenant_id: tenantId,
+        contract_id: contractId,
+        version: 1,
+        schema_version: 1,
+        document: contractDoc,
+        document_hash: hashContractDocument(contractDoc),
+        status: "published",
+        created_at: now,
+      };
+
+      await this.db.contracts.create(contract, contractVersion);
+    }
+  }
+
+  /**
+   * Starts a standalone MCP Streamable HTTP server for BOUNDARY Gateway.
+   */
+  public async startMcpHttpServer(
+    port: number = this.config.GATEWAY_PORT,
+    host: string = this.config.BOUNDARY_HOST
+  ): Promise<{ server: http.Server; port: number }> {
+    const server = http.createServer(async (req, res) => {
+      const urlPath = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`).pathname;
+      if (urlPath === "/health/live") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "live", service: "boundary-gateway" }));
+        return;
+      }
+      if (urlPath === "/health/ready") {
+        const dbReady = await this.db.isAvailable();
+        res.writeHead(dbReady ? 200 : 503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: dbReady ? "ready" : "degraded", service: "boundary-gateway" }));
+        return;
+      }
+      if (urlPath === "/mcp") {
+        await handleMcpHttpRequest(req, res, this, this.identityProvider);
+        return;
+      }
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Not found" }));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      server.listen(port, host, () => resolve());
+      server.on("error", reject);
+    });
+    const addr = server.address() as { port: number };
+    return { server, port: addr.port };
   }
 
   /**
@@ -187,7 +338,13 @@ export class BoundaryGateway {
     }
 
     // 5. Validate tool arguments against registered schema
-    const args = params.arguments ?? {};
+    const rawArgs = params.arguments ?? {};
+    const args: Record<string, unknown> = { ...rawArgs };
+    const effectiveApprovalId =
+      params.approvalId ??
+      (typeof args["approval_id"] === "string" ? args["approval_id"] : undefined);
+    delete args["approval_id"];
+
     const resourceParamKey = registeredTool.resource_mapping_key;
     const resourceVal = args[resourceParamKey];
     if (typeof resourceVal !== "string" || !resourceVal.trim()) {
@@ -205,6 +362,17 @@ export class BoundaryGateway {
     // 6. Canonicalize action and resource
     const canonicalAction = registeredTool.action_key;
     const canonicalResource = String(resourceVal).trim();
+    if (canonicalResource.includes("..")) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `BOUNDARY Security Error: Path traversal detected in resource '${canonicalResource}'.` }],
+        decision: {
+          decision: "DENY",
+          reason_codes: [REASON_CODES.RESOURCE_OUTSIDE_CONTRACT],
+          correlation_id: correlationId,
+        },
+      };
+    }
     const argsDigest = hashArguments(args);
 
     // 7. Resolve active Intent Contract and Capability
@@ -258,8 +426,8 @@ export class BoundaryGateway {
 
     // 8. Build trusted authorization input
     let approvalRecord = null;
-    if (params.approvalId) {
-      approvalRecord = await this.approvalService.get(tenantId, params.approvalId);
+    if (effectiveApprovalId) {
+      approvalRecord = await this.approvalService.get(tenantId, effectiveApprovalId);
     }
 
     const authzInput: AuthorizationInput = {
@@ -397,10 +565,10 @@ export class BoundaryGateway {
     }
 
     // 12 & 13. If approval was used to satisfy REQUIRE_APPROVAL, consume it atomically
-    if (params.approvalId) {
+    if (effectiveApprovalId) {
       const consumption = await this.approvalService.consumeAtomic(
         tenantId,
-        params.approvalId,
+        effectiveApprovalId,
         args
       );
 
@@ -427,7 +595,7 @@ export class BoundaryGateway {
         actorType: "agent",
         actorId: agentId,
         entityType: "approval",
-        entityId: params.approvalId,
+        entityId: effectiveApprovalId,
         correlationId,
         eventData: { action: canonicalAction, arguments_digest: argsDigest },
       });
@@ -456,7 +624,7 @@ export class BoundaryGateway {
     const execResult = await this.executionService.execute({
       tenantId,
       decisionId: decision.id,
-      approvalId: params.approvalId ?? null,
+      approvalId: effectiveApprovalId ?? null,
       toolName: registeredTool.tool_name,
       arguments: args,
       connector,
@@ -474,4 +642,27 @@ export class BoundaryGateway {
       },
     };
   }
+}
+
+export * from "./mcp-http.js";
+
+const isMainEntry =
+  typeof process !== "undefined" &&
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMainEntry) {
+  (async () => {
+    const config = loadConfig();
+    const db = await getDatabase(config.DATABASE_URL);
+    const gateway = new BoundaryGateway({ db, config });
+    await gateway.initializeReportGuardian();
+    const { port } = await gateway.startMcpHttpServer(config.GATEWAY_PORT, config.BOUNDARY_HOST);
+    console.log(
+      `[BOUNDARY Gateway] Listening on http://${config.BOUNDARY_HOST}:${port}/mcp (Fail-closed PEP active)`
+    );
+  })().catch((err) => {
+    console.error("[BOUNDARY Gateway] Fatal startup error:", err);
+    process.exit(1);
+  });
 }

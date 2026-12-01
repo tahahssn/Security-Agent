@@ -1,6 +1,6 @@
 import http from "node:http";
 import crypto from "node:crypto";
-import { URL } from "node:url";
+import { URL, pathToFileURL } from "node:url";
 import {
   REASON_CODES,
   hashContractDocument,
@@ -9,9 +9,10 @@ import {
   ContractSchema,
 } from "@boundary/contracts";
 import { Config, loadConfig } from "@boundary/config";
-import { DatabaseAdapter, defaultDatabase } from "@boundary/database";
+import { DatabaseAdapter, defaultDatabase, getDatabase } from "@boundary/database";
 import { IdentityProvider, defaultIdentityProvider } from "@boundary/identity";
-import { BoundaryGateway } from "../../gateway/src/index.js";
+import { BoundaryGateway, handleMcpHttpRequest } from "../../gateway/src/index.js";
+import { demoMcpServer } from "../../demo-mcp-server/src/index.js";
 import { PolicyEngine } from "@boundary/policy";
 import { CapabilityService } from "@boundary/capabilities";
 import { ApprovalService } from "@boundary/approvals";
@@ -61,65 +62,120 @@ export class ControlApiServer {
     const { EventEmitter } = await import("node:events");
     const { Readable } = await import("node:stream");
 
-    const bodyStr = options.body !== undefined
-      ? (typeof options.body === "string" ? options.body : JSON.stringify(options.body))
-      : "";
+    const bodyBuf =
+      options.body !== undefined
+        ? Buffer.isBuffer(options.body)
+          ? options.body
+          : Buffer.from(
+              typeof options.body === "string" ? options.body : JSON.stringify(options.body),
+              "utf8"
+            )
+        : Buffer.alloc(0);
 
     const req: any = new Readable({
       read() {
-        this.push(bodyStr);
+        if (bodyBuf.length > 0) {
+          this.push(bodyBuf);
+        }
         this.push(null);
       },
     });
 
+    const normalizedHeaders: Record<string, string> = {
+      host: "127.0.0.1",
+    };
+    for (const [k, v] of Object.entries(options.headers ?? {})) {
+      normalizedHeaders[k.toLowerCase()] = v;
+    }
+
     req.method = options.method.toUpperCase();
     req.url = options.url;
-    req.headers = {
-      host: "127.0.0.1",
-      ...(options.headers ?? {}),
-    };
+    req.headers = normalizedHeaders;
+    if (req.url.startsWith("/mcp")) {
+      const fullUrl = `http://127.0.0.1${req.url}`;
+      const method = req.method;
+      req._webRequest = new Request(fullUrl, {
+        method,
+        headers: normalizedHeaders,
+        body: method === "GET" || method === "HEAD" ? undefined : bodyBuf,
+      });
+    }
 
     let statusCode = 200;
     const responseHeaders: Record<string, string> = {};
-    let responseBody = "";
+    const chunks: Buffer[] = [];
+    let resolved = false;
 
     return new Promise((resolve) => {
       const res: any = new EventEmitter();
-      res.writeHead = (status: number, headers?: any) => {
+      res.statusCode = 200;
+      res.headersSent = false;
+      res.writableEnded = false;
+      res.setHeader = (name: string, value: string | string[]) => {
+        responseHeaders[name.toLowerCase()] = Array.isArray(value) ? value.join(", ") : String(value);
+      };
+      res.getHeader = (name: string) => responseHeaders[name.toLowerCase()];
+      res.removeHeader = (name: string) => {
+        delete responseHeaders[name.toLowerCase()];
+      };
+      res.writeHead = (status: number, arg2?: any, arg3?: any) => {
         statusCode = status;
-        if (headers) {
-          Object.assign(responseHeaders, headers);
+        res.statusCode = status;
+        const headers = typeof arg2 === "object" && arg2 !== null ? arg2 : arg3;
+        if (headers && typeof headers === "object") {
+          for (const [k, v] of Object.entries(headers)) {
+            responseHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
+          }
         }
+        res.headersSent = true;
         return res;
       };
-      res.setHeader = (name: string, value: string) => {
-        responseHeaders[name.toLowerCase()] = value;
+      res.flushHeaders = () => {
+        res.headersSent = true;
+      };
+      res.write = (chunk: any) => {
+        if (chunk !== undefined && chunk !== null) {
+          chunks.push(
+            chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk), "utf8")
+          );
+        }
+        return true;
       };
       res.end = (chunk?: any) => {
-        if (chunk) responseBody += chunk;
+        if (resolved) return res;
+        resolved = true;
+        if (chunk !== undefined && chunk !== null) {
+          chunks.push(
+            chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk), "utf8")
+          );
+        }
+        res.writableEnded = true;
+        const responseBody = Buffer.concat(chunks).toString("utf8");
         let parsed: any = responseBody;
         try {
           parsed = JSON.parse(responseBody);
         } catch {}
+        res.emit("finish");
+        res.emit("close");
         resolve({
-          status: statusCode,
+          status: statusCode || res.statusCode,
           headers: responseHeaders,
           body: parsed,
           text: responseBody,
         });
-      };
-      res.write = (chunk: any) => {
-        if (chunk) responseBody += chunk;
-        return true;
+        return res;
       };
 
       this.handleRequest(req, res).catch((err) => {
-        resolve({
-          status: 500,
-          headers: responseHeaders,
-          body: { error: err.message },
-          text: err.message,
-        });
+        if (!resolved) {
+          resolved = true;
+          resolve({
+            status: 500,
+            headers: responseHeaders,
+            body: { error: err.message },
+            text: err.message,
+          });
+        }
       });
     });
   }
@@ -131,11 +187,12 @@ export class ControlApiServer {
     return this.server;
   }
 
-  public async start(port?: number): Promise<number> {
+  public async start(port?: number, host?: string): Promise<number> {
     const listenPort = port ?? this.config.CONTROL_API_PORT;
+    const listenHost = host ?? this.config.BOUNDARY_HOST;
     const server = this.getHttpServer();
     return new Promise((resolve, reject) => {
-      server.listen(listenPort, "127.0.0.1", () => {
+      server.listen(listenPort, listenHost, () => {
         const addr = server.address() as { port: number };
         resolve(addr.port);
       });
@@ -174,10 +231,29 @@ export class ControlApiServer {
     });
   }
 
-  private sendJson(res: http.ServerResponse, status: number, data: unknown): void {
+  private resolveCorsOrigin(req?: http.IncomingMessage): string {
+    const reqOrigin = req?.headers.origin;
+    const allowedOrigins = new Set([
+      `http://127.0.0.1:${this.config.CONTROL_API_PORT}`,
+      `http://localhost:${this.config.CONTROL_API_PORT}`,
+      `http://127.0.0.1:${this.config.DASHBOARD_PORT}`,
+      `http://localhost:${this.config.DASHBOARD_PORT}`,
+    ]);
+    if (reqOrigin && allowedOrigins.has(reqOrigin)) {
+      return reqOrigin;
+    }
+    return `http://127.0.0.1:${this.config.CONTROL_API_PORT}`;
+  }
+
+  private sendJson(
+    res: http.ServerResponse,
+    status: number,
+    data: unknown,
+    req?: http.IncomingMessage
+  ): void {
     res.writeHead(status, {
       "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Origin": this.resolveCorsOrigin(req),
       "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Correlation-ID",
     });
@@ -194,7 +270,7 @@ export class ControlApiServer {
   public async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Origin": this.resolveCorsOrigin(req),
         "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Correlation-ID",
       });
@@ -208,6 +284,11 @@ export class ControlApiServer {
     const authHeader = req.headers.authorization;
 
     try {
+      // 0. Standard MCP Streamable HTTP endpoint (authenticated per-request)
+      if (pathname === "/mcp") {
+        await handleMcpHttpRequest(req, res, this.gateway, this.identityProvider);
+        return;
+      }
       // 1. Health checks
       if (pathname === "/health/live" && req.method === "GET") {
         this.sendJson(res, 200, { status: "live", timestamp: new Date().toISOString() });
@@ -448,6 +529,15 @@ export class ControlApiServer {
         return;
       }
 
+      // 11. Downstream synthetic server telemetry
+      if (pathname === "/v1/downstream/stats" && req.method === "GET") {
+        this.sendJson(res, 200, {
+          stats: demoMcpServer.getStats(),
+          outbox: demoMcpServer.getOutbox(),
+        });
+        return;
+      }
+
       this.sendJson(res, 404, { error: "Route not found" });
     } catch (err: any) {
       this.sendJson(res, 500, { error: { message: err.message } });
@@ -677,3 +767,25 @@ export class ControlApiServer {
 }
 
 export const defaultControlApiServer = new ControlApiServer();
+
+const isMainEntry =
+  typeof process !== "undefined" &&
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMainEntry) {
+  (async () => {
+    const config = loadConfig();
+    const db = await getDatabase(config.DATABASE_URL);
+    const gateway = new BoundaryGateway({ db, config });
+    await gateway.initializeReportGuardian();
+
+    const controlApi = new ControlApiServer({ config, db, gateway });
+    const port = await controlApi.start(config.CONTROL_API_PORT, config.BOUNDARY_HOST);
+    console.log(`[BOUNDARY Control API] Dashboard UI: http://${config.BOUNDARY_HOST}:${port}/`);
+    console.log(`[BOUNDARY Control API] MCP Endpoint: http://${config.BOUNDARY_HOST}:${port}/mcp`);
+  })().catch((err) => {
+    console.error("[BOUNDARY Control API] Fatal startup error:", err);
+    process.exit(1);
+  });
+}
