@@ -32,6 +32,22 @@ BOUNDARY Gateway (Policy Enforcement Point)
 
 The agent must connect to BOUNDARY rather than directly to the protected downstream servers. Downstream credentials are held only by BOUNDARY. Network and credential controls must prevent an equivalent bypass.
 
+### End-to-End Report Guardian + BOUNDARY Flow
+
+```mermaid
+flowchart LR
+    U["User / Prompt"] --> AC["Amazon Bedrock AgentCore Managed Harness<br/>(Report Guardian + Bedrock FM)"]
+    AC -- "Authenticated MCP (/mcp)<br/>Bearer Token + Optional Approval / Capability" --> GW["BOUNDARY MCP Gateway (PEP)"]
+    GW --> IC["Intent Contract &amp; Capability Validation"]
+    IC --> OPA["OPA / Rego Policy Evaluation (PDP)<br/>(policies/boundary.rego)"]
+    OPA -- "DENY" --> AUD["PostgreSQL Audit &amp; Decision Store"]
+    OPA -- "REQUIRE_APPROVAL" --> APP["Human Approval Workflow<br/>(Control Dashboard)"]
+    APP -- "Approved + Single-Use Consume" --> GW
+    OPA -- "ALLOW" --> GW
+    GW -- "Only on ALLOW (+ Atomic Consume)" --> MCP["Protected Downstream MCP Server<br/>(read_report, create_summary, send_summary)"]
+    GW --> AUD
+```
+
 ## 2. Runtime request flow
 
 1. Accept MCP request on configured transport.
